@@ -127,9 +127,6 @@ func TestRollPack(t *testing.T) {
 }
 
 func TestSuggestions(t *testing.T) {
-	h := Holdings{itemKey("Candy Cane"): 1, itemKey("Wet Mitten"): 2, itemKey("Glass Bauble"): 0}
-	assert.Equal(t, []string{"Candy Cane"}, suggestTradable(h, ""), "duds and zero counts aren't tradable")
-	assert.Empty(t, suggestTradable(h, "bauble"))
 	got := suggestCatalog("mitten")
 	assert.Contains(t, got, "Wet Mitten")
 	assert.Contains(t, got, "Wool Mittens")

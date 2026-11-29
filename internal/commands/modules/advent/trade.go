@@ -16,67 +16,6 @@ const (
 	maxTradeItemsSide = 3
 )
 
-func tradeCommand() *discordgo.ApplicationCommand {
-	item := func(name, desc string, required bool) *discordgo.ApplicationCommandOption {
-		return &discordgo.ApplicationCommandOption{
-			Type: discordgo.ApplicationCommandOptionString, Name: name, Description: desc,
-			Required: required, Autocomplete: true,
-		}
-	}
-	return &discordgo.ApplicationCommand{
-		Name:        "trade",
-		Description: "Offer an Advent Calendar trade to another player",
-		Contexts:    &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
-		Options: []*discordgo.ApplicationCommandOption{
-			{Type: discordgo.ApplicationCommandOptionUser, Name: "user", Description: "Who to trade with", Required: true},
-			item("give1", "A set piece you give", true),
-			item("want1", "A set piece you want from them", true),
-			item("give2", "Another piece you give", false),
-			item("give3", "Another piece you give", false),
-			item("want2", "Another piece you want", false),
-			item("want3", "Another piece you want", false),
-		},
-	}
-}
-
-// tradeSuggestions autocompletes give* from the invoker's pieces and want*
-// from the chosen user's.
-func (m *Module) tradeSuggestions(i *discordgo.InteractionCreate) []string {
-	var focused *discordgo.ApplicationCommandInteractionDataOption
-	targetID := ""
-	for _, o := range i.ApplicationCommandData().Options {
-		if o.Focused {
-			focused = o
-		}
-		if o.Name == "user" {
-			targetID, _ = o.Value.(string)
-		}
-	}
-	if focused == nil {
-		return nil
-	}
-	owner := invokerID(i)
-	if strings.HasPrefix(focused.Name, "want") {
-		owner = targetID
-	}
-	if owner == "" {
-		return nil
-	}
-	collection := m.config.ForGuild(i.GuildID).GetAdventCollectionName()
-	h, err := m.store.AdventUserHoldings(i.GuildID, owner, collection)
-	if err != nil {
-		m.config.Logger.Errorf("advent: trade autocomplete failed: %v", err)
-		return nil
-	}
-	q, _ := focused.Value.(string)
-	return suggestTradable(h, q)
-}
-
-// tradeOffer is a validated /trade.
-type tradeOffer struct {
-	Give, Want []*Item
-}
-
 func names(items []*Item) []string {
 	out := make([]string, len(items))
 	for k, it := range items {
@@ -140,160 +79,6 @@ func lacking(h Holdings, items []string) []string {
 		}
 	}
 	return out
-}
-
-// parseTradeItems validates the give/want options.
-func parseTradeItems(opts map[string]string) (tradeOffer, string) {
-	var offer tradeOffer
-	for _, side := range []string{"give", "want"} {
-		for n := 1; n <= maxTradeItemsSide; n++ {
-			raw := strings.TrimSpace(opts[side+strconv.Itoa(n)])
-			if raw == "" {
-				continue
-			}
-			it := lookupItem(raw)
-			if it == nil {
-				return offer, fmt.Sprintf("❌ **%s** isn't an Advent Calendar item.", raw)
-			}
-			if it.Dud() {
-				return offer, fmt.Sprintf("❌ **%s** is a soulbound dud and can't be traded.", it.Name)
-			}
-			if side == "give" {
-				offer.Give = append(offer.Give, it)
-			} else {
-				offer.Want = append(offer.Want, it)
-			}
-		}
-	}
-	if len(offer.Give) == 0 || len(offer.Want) == 0 {
-		return offer, "❌ A trade needs at least one item on each side."
-	}
-	return offer, ""
-}
-
-// breakWarnings describes sets a trade would break for one player.
-func breakWarnings(userID string, before, after Holdings) []string {
-	var out []string
-	for _, c := range losses(setChanges(before, after)) {
-		out = append(out, fmt.Sprintf("⚠️ Heads up: This trade will break <@%s>'s %s set (%s)", userID, c.Set.Label(), pluralPts(c.PointDelta())))
-	}
-	return out
-}
-
-func (m *Module) handleTrade(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if m.store == nil {
-		m.respondEphemeral(s, i, "❌ Database is unavailable.")
-		return
-	}
-	proposerID := invokerID(i)
-	data := i.ApplicationCommandData()
-	opts := map[string]string{}
-	var target *discordgo.User
-	for _, o := range data.Options {
-		if o.Name == "user" {
-			id, _ := o.Value.(string)
-			if data.Resolved != nil && data.Resolved.Users[id] != nil {
-				target = data.Resolved.Users[id]
-			} else {
-				target = &discordgo.User{ID: id}
-			}
-			continue
-		}
-		v, _ := o.Value.(string)
-		opts[o.Name] = v
-	}
-	if msg := m.tradingClosed(i.GuildID); msg != "" {
-		m.respondEphemeral(s, i, msg)
-		return
-	}
-	if target == nil || target.ID == "" {
-		m.respondEphemeral(s, i, "❌ Pick someone to trade with.")
-		return
-	}
-	if target.ID == proposerID {
-		m.respondEphemeral(s, i, "❌ You can't trade with yourself.")
-		return
-	}
-	if target.Bot {
-		m.respondEphemeral(s, i, "❌ Bots don't collect holiday items.")
-		return
-	}
-	offer, problem := parseTradeItems(opts)
-	if problem != "" {
-		m.respondEphemeral(s, i, problem)
-		return
-	}
-
-	gc, _, sc, err := m.guildSchedule(i.GuildID)
-	if err != nil {
-		m.config.Logger.Errorf("advent: failed to load state: %v", err)
-		m.respondEphemeral(s, i, "❌ Failed to load the calendar.")
-		return
-	}
-	collection := gc.GetAdventCollectionName()
-	ph, err := m.store.AdventUserHoldings(i.GuildID, proposerID, collection)
-	if err != nil {
-		m.config.Logger.Errorf("advent: failed to load holdings: %v", err)
-		m.respondEphemeral(s, i, "❌ Failed to load holdings.")
-		return
-	}
-	th, err := m.store.AdventUserHoldings(i.GuildID, target.ID, collection)
-	if err != nil {
-		m.config.Logger.Errorf("advent: failed to load holdings: %v", err)
-		m.respondEphemeral(s, i, "❌ Failed to load holdings.")
-		return
-	}
-	give, want := names(offer.Give), names(offer.Want)
-	if miss := lacking(ph, give); len(miss) > 0 {
-		m.respondEphemeral(s, i, "❌ You don't have: "+strings.Join(miss, ", ")+".")
-		return
-	}
-	if miss := lacking(th, want); len(miss) > 0 {
-		m.respondEphemeral(s, i, fmt.Sprintf("❌ <@%s> doesn't have: %s.", target.ID, strings.Join(miss, ", ")))
-		return
-	}
-
-	now := m.now()
-	expires := now.Add(tradeTTL)
-	if sc.freezeAt.Before(expires) {
-		expires = sc.freezeAt
-	}
-	t := database.AdventTrade{
-		GuildID: i.GuildID, ChannelID: i.ChannelID, ProposerID: proposerID, TargetID: target.ID,
-		Give: tradeLines(offer.Give), Want: tradeLines(offer.Want), Collection: collection,
-		Status: database.AdventTradePending, CreatedAt: now, ExpiresAt: expires,
-	}
-	id, err := m.store.CreateAdventTrade(t)
-	if err != nil {
-		m.config.Logger.Errorf("advent: failed to create trade: %v", err)
-		m.respondEphemeral(s, i, "❌ Failed to create the trade.")
-		return
-	}
-	t.ID = id
-	pAfter, tAfter := tradeSides(ph, th, give, want)
-	warnings := append(breakWarnings(proposerID, ph, pAfter), breakWarnings(target.ID, th, tAfter)...)
-
-	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content:         fmt.Sprintf("<@%s>, you have a trade offer from <@%s>!", target.ID, proposerID),
-			Embeds:          []*discordgo.MessageEmbed{tradeEmbed(t, warnings, nil)},
-			Components:      tradeButtons(id),
-			AllowedMentions: &discordgo.MessageAllowedMentions{Users: []string{target.ID}},
-		},
-	}); err != nil {
-		m.config.Logger.Errorf("advent: failed to post trade card: %v", err)
-		_, _ = m.store.ResolveAdventTrade(id, database.AdventTradeFailed, now)
-		return
-	}
-	msg, err := m.ops.GetResponse(s, i.Interaction)
-	if err != nil || msg == nil {
-		m.config.Logger.Warnf("advent: couldn't fetch trade card message for trade %d: %v", id, err)
-		return
-	}
-	if err := m.store.SetAdventTradeMessage(id, msg.ChannelID, msg.ID); err != nil {
-		m.config.Logger.Errorf("advent: failed to save trade card message: %v", err)
-	}
 }
 
 // tradingClosed explains why trades can't happen right now, or "".
@@ -457,6 +242,16 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 		return
 	}
 	collection := m.config.ForGuild(i.GuildID).GetAdventCollectionName()
+	if action == tradeAcceptPfx {
+		// Offers aren't checked against the target's holdings when sent, so
+		// tell them privately rather than failing the card in public.
+		if th, err := m.store.AdventUserHoldings(i.GuildID, userID, collection); err == nil {
+			if miss := lacking(th, expandLines(t.Want)); len(miss) > 0 {
+				m.respondEphemeral(s, i, "❌ You don't have: "+strings.Join(miss, ", ")+", so you can't accept this. You can decline it instead.")
+				return
+			}
+		}
+	}
 	// A plain accept must not break the target's set; the check runs inside
 	// the trade transaction so a concurrent trade can't slip past it.
 	var guard func(proposer, target Holdings) bool

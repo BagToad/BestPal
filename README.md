@@ -23,7 +23,7 @@ environment (see `config.example.yaml`).
 | `/things` | Pull 3 random things out of the hat (optional `collection`) |
 | `/advent` | See your Advent Calendar progress, points and rank (`detailed: true` for your full inventory) |
 | `/advent-leaderboard` | Advent Calendar standings (points stay secret until the event ends), Top Dud Collector and server totals |
-| `/trade` | Offer a public Advent Calendar trade, up to 3 set pieces per side |
+| `/trade` | Build an Advent Calendar trade offer in a private form (pick a player, up to 3 set pieces per side), then post it publicly |
 | `/bucket` | Check a trick-or-treat bucket (candy, souvenirs, buffs) |
 | `/candy-leaderboard` | See who has the most candy and souvenirs |
 | `/coinflip` | Flip a coin: 🫃 or 🫄 |

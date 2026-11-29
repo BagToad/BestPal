@@ -103,6 +103,29 @@ func click(customID, userID string) *discordgo.InteractionCreate {
 	}}
 }
 
+// pick is a select-menu choice.
+func pick(customID, userID string, values ...string) *discordgo.InteractionCreate {
+	i := click(customID, userID)
+	data := i.Data.(discordgo.MessageComponentInteractionData)
+	data.Values = values
+	i.Data = data
+	return i
+}
+
+// offerTrade sends an offer through the /trade wizard.
+func offerTrade(t *testing.T, m *Module, from, to string, gives, wants []string) {
+	t.Helper()
+	m.handleTrade(m.session, command("trade", from, 0))
+	m.HandleComponent(m.session, pick(wizardUserID, from, to))
+	for _, g := range gives {
+		m.HandleComponent(m.session, pick(wizardGiveID, from, g))
+	}
+	for _, w := range wants {
+		m.HandleComponent(m.session, pick(wizardWantID, from, w))
+	}
+	m.HandleComponent(m.session, click(wizardSendID, from))
+}
+
 func command(name, userID string, perms int64, opts ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.InteractionCreate {
 	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 		Type: discordgo.InteractionApplicationCommand, GuildID: "guild1", ChannelID: "chan1",
@@ -475,7 +498,7 @@ func TestFreezeRemovesButtonAndExpiresTrades(t *testing.T) {
 	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("setup-panel")))
 	give(t, db, "alice", "Candy Cane")
 	give(t, db, "bob", "Eggnog")
-	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")))
+	offerTrade(t, m, "alice", "bob", []string{"Candy Cane"}, []string{"Eggnog"})
 
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	m.now = func() time.Time { return now }
@@ -501,29 +524,106 @@ func TestTradeValidation(t *testing.T) {
 	m, c, db := newTestModule(t, nil)
 	give(t, db, "alice", "Candy Cane", "Wet Mitten")
 	give(t, db, "bob", "Eggnog")
-	bot := command("trade", "alice", 0, userOpt("user", "botty"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog"))
-	bot.ApplicationCommandData()
-	data := bot.Data.(discordgo.ApplicationCommandInteractionData)
-	data.Resolved = &discordgo.ApplicationCommandInteractionDataResolved{Users: map[string]*discordgo.User{"botty": {ID: "botty", Bot: true}}}
-	bot.Data = data
+	m.handleTrade(m.session, command("trade", "alice", 0))
 
-	cases := []struct {
-		i    *discordgo.InteractionCreate
-		want string
-	}{
-		{command("trade", "alice", 0, userOpt("user", "alice"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")), "yourself"},
-		{bot, "Bots"},
-		{command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Wet Mitten"), strOpt("want1", "Eggnog")), "soulbound"},
-		{command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Golden Toenail"), strOpt("want1", "Eggnog")), "isn't an Advent"},
-		{command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("give2", "Candy Cane"), strOpt("want1", "Eggnog")), "2× Candy Cane (has 1)"},
-		{command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Glass Bauble")), "<@bob> doesn't have: Glass Bauble"},
-	}
-	for _, tc := range cases {
-		m.handleTrade(m.session, tc.i)
+	notice := func() string {
 		r := lastResponse(t, c)
-		assert.Equal(t, discordgo.MessageFlagsEphemeral, r.Data.Flags)
-		assert.Contains(t, r.Data.Content, tc.want)
+		require.Equal(t, discordgo.InteractionResponseUpdateMessage, r.Type)
+		return r.Data.Embeds[0].Description
 	}
+	m.HandleComponent(m.session, pick(wizardUserID, "alice", "alice"))
+	assert.Contains(t, notice(), "yourself")
+	bot := pick(wizardUserID, "alice", "botty")
+	data := bot.Data.(discordgo.MessageComponentInteractionData)
+	data.Resolved.Users = map[string]*discordgo.User{"botty": {ID: "botty", Bot: true}}
+	bot.Data = data
+	m.HandleComponent(m.session, bot)
+	assert.Contains(t, notice(), "Bots")
+	m.HandleComponent(m.session, pick(wizardGiveID, "alice", "Wet Mitten"))
+	assert.Contains(t, notice(), "can't be traded")
+	m.HandleComponent(m.session, pick(wizardWantID, "alice", "Golden Toenail"))
+	assert.Contains(t, notice(), "can't be traded")
+	m.HandleComponent(m.session, pick(wizardGiveID, "alice", "Candy Cane"))
+	m.HandleComponent(m.session, pick(wizardGiveID, "alice", "Candy Cane"))
+	assert.Contains(t, notice(), "You don't have another Candy Cane")
+	m.HandleComponent(m.session, click(wizardSendID, "alice"))
+	assert.Contains(t, notice(), "Pick a player")
+	assert.Empty(t, c.sent)
+
+	// Wants aren't checked against bob, so the form can't probe what he has;
+	// bob is told privately when he tries to accept.
+	offerTrade(t, m, "alice", "bob", []string{"Candy Cane"}, []string{"Glass Bauble"})
+	require.Len(t, c.sent, 1)
+	m.HandleComponent(m.session, click(tradeAcceptPfx+"1", "bob"))
+	r := lastResponse(t, c)
+	assert.Equal(t, discordgo.MessageFlagsEphemeral, r.Data.Flags)
+	assert.Contains(t, r.Data.Content, "You don't have: Glass Bauble")
+	tr, _, err := db.GetAdventTrade(1)
+	require.NoError(t, err)
+	assert.Equal(t, database.AdventTradePending, tr.Status)
+}
+
+func TestTradeWizard(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	give(t, db, "alice", "Candy Cane", "Candy Cane", "Eggnog", "Spiced Apple Cider", "Peppermint Mocha")
+	assert.Empty(t, tradeCommand().Options, "/trade takes no input")
+
+	m.handleTrade(m.session, command("trade", "alice", 0))
+	r := lastResponse(t, c)
+	assert.Equal(t, discordgo.MessageFlagsEphemeral, r.Data.Flags)
+	desc := r.Data.Embeds[0].Description
+	assert.Contains(t, desc, "❤️ - need Chocolate Orange, Peppermint Bark, and Ribbon Candy")
+	assert.Contains(t, desc, "🤎 - need Hot Cocoa with Marshmallows")
+	assert.Contains(t, desc, "💚 - need ")
+	rows := r.Data.Components
+	require.Len(t, rows, 5)
+	sel := func(row int) discordgo.SelectMenu {
+		return lastResponse(t, c).Data.Components[row].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+	}
+	send := func() discordgo.Button {
+		return lastResponse(t, c).Data.Components[4].(discordgo.ActionsRow).Components[0].(discordgo.Button)
+	}
+	assert.Equal(t, discordgo.UserSelectMenu, sel(0).MenuType)
+	assert.Len(t, sel(1).Options, len(sets))
+	assert.Contains(t, sel(3).Placeholder, "Holiday Candies", "browsing starts at an unfinished set")
+	assert.Len(t, sel(2).Options, 4, "only pieces alice holds")
+	assert.True(t, send().Disabled)
+
+	// Wants come from the full catalog, browsed a set at a time.
+	m.HandleComponent(m.session, pick(wizardSetID, "alice", "tree_ornaments"))
+	var wants []string
+	for _, o := range sel(3).Options {
+		wants = append(wants, o.Value)
+	}
+	assert.Equal(t, []string{"Glass Bauble", "Tinsel Garland", "Popcorn String", "Wooden Nutcracker", "Star Tree Topper"}, wants)
+
+	m.HandleComponent(m.session, pick(wizardUserID, "alice", "bob"))
+	assert.Equal(t, "bob", sel(0).DefaultValues[0].ID)
+	for _, w := range []string{"Glass Bauble", "Glass Bauble", "Eggnog", "Eggnog"} {
+		m.HandleComponent(m.session, pick(wizardWantID, "alice", w))
+	}
+	assert.Contains(t, lastResponse(t, c).Data.Embeds[0].Description, "up to 3")
+	assert.True(t, sel(3).Disabled)
+	m.HandleComponent(m.session, pick(wizardGiveID, "alice", "Candy Cane"))
+	assert.False(t, send().Disabled)
+	m.HandleComponent(m.session, click(wizardClrWantID, "alice"))
+	assert.True(t, send().Disabled)
+	m.HandleComponent(m.session, pick(wizardWantID, "alice", "Glass Bauble"))
+
+	m.HandleComponent(m.session, click(wizardSendID, "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Offer sent to <@bob>")
+	require.Len(t, c.sent, 1)
+	assert.Equal(t, "chan1", c.sentTo[0])
+	tr, _, err := db.GetAdventTrade(1)
+	require.NoError(t, err)
+	assert.Equal(t, []database.AdventTradeItem{{Name: "Glass Bauble", Count: 1}}, tr.Want)
+
+	// The draft is gone once sent, and cancel discards a fresh one.
+	m.HandleComponent(m.session, click(wizardSendID, "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "expired")
+	m.handleTrade(m.session, command("trade", "alice", 0))
+	m.HandleComponent(m.session, click(wizardCancelID, "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "discarded")
 }
 
 func TestTradeAcceptAndConfirm(t *testing.T) {
@@ -533,14 +633,11 @@ func TestTradeAcceptAndConfirm(t *testing.T) {
 	give(t, db, "bob", "Candy Cane") // bob has a full Holiday Candies set
 
 	// 2-for-1 that breaks bob's set if he gives Ribbon Candy.
-	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"),
-		strOpt("give1", "candy cane"), strOpt("give2", "Eggnog"), strOpt("want1", "Ribbon Candy")))
-	card := lastResponse(t, c)
-	assert.Equal(t, discordgo.InteractionResponseChannelMessageWithSource, card.Type)
-	assert.Zero(t, card.Data.Flags, "the card is public")
-	assert.Equal(t, []string{"bob"}, card.Data.AllowedMentions.Users)
-	assert.Contains(t, card.Data.Embeds[0].Description, "break <@bob>'s ❤️ **Holiday Candies** set (-1 pt)")
-	accept := card.Data.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
+	offerTrade(t, m, "alice", "bob", []string{"Candy Cane", "Eggnog"}, []string{"Ribbon Candy"})
+	card := c.sent[len(c.sent)-1]
+	assert.Equal(t, []string{"bob"}, card.AllowedMentions.Users)
+	assert.NotContains(t, card.Embeds[0].Description, "<@bob>'s", "the card doesn't reveal bob's sets")
+	accept := card.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
 	assert.Equal(t, tradeAcceptPfx+"1", accept)
 
 	// Only bob can accept; alice can only cancel.
@@ -585,8 +682,8 @@ func TestTradeOneClickAndDoubleSpend(t *testing.T) {
 	give(t, db, "alice", "Candy Cane")
 	give(t, db, "bob", "Eggnog")
 	give(t, db, "carol", "Snickerdoodle")
-	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")))
-	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "carol"), strOpt("give1", "Candy Cane"), strOpt("want1", "Snickerdoodle")))
+	offerTrade(t, m, "alice", "bob", []string{"Candy Cane"}, []string{"Eggnog"})
+	offerTrade(t, m, "alice", "carol", []string{"Candy Cane"}, []string{"Snickerdoodle"})
 
 	m.HandleComponent(m.session, click(tradeAcceptPfx+"1", "bob"))
 	r := lastResponse(t, c)
@@ -604,7 +701,7 @@ func TestTradeDeclineCancelExpire(t *testing.T) {
 	give(t, db, "alice", "Candy Cane")
 	give(t, db, "bob", "Eggnog")
 	offer := func() {
-		m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")))
+		offerTrade(t, m, "alice", "bob", []string{"Candy Cane"}, []string{"Eggnog"})
 	}
 	offer()
 	offer()
@@ -627,28 +724,6 @@ func TestTradeDeclineCancelExpire(t *testing.T) {
 	m.now = func() time.Time { return now }
 	m.HandleComponent(m.session, click(tradeAcceptPfx+"3", "bob"))
 	assert.Equal(t, "⌛ Trade Expired", lastResponse(t, c).Data.Embeds[0].Title)
-}
-
-func TestTradeAutocomplete(t *testing.T) {
-	m, c, db := newTestModule(t, nil)
-	give(t, db, "alice", "Candy Cane", "Wet Mitten")
-	give(t, db, "bob", "Eggnog")
-	i := command("trade", "alice", 0, userOpt("user", "bob"), &discordgo.ApplicationCommandInteractionDataOption{
-		Name: "want1", Type: discordgo.ApplicationCommandOptionString, Value: "", Focused: true,
-	})
-	i.Type = discordgo.InteractionApplicationCommandAutocomplete
-	m.HandleAutocomplete(m.session, i)
-	choices := lastResponse(t, c).Data.Choices
-	require.Len(t, choices, 1)
-	assert.Equal(t, "Eggnog", choices[0].Name)
-
-	i = command("trade", "alice", 0, userOpt("user", "bob"), &discordgo.ApplicationCommandInteractionDataOption{
-		Name: "give1", Type: discordgo.ApplicationCommandOptionString, Value: "", Focused: true,
-	})
-	m.HandleAutocomplete(m.session, i)
-	choices = lastResponse(t, c).Data.Choices
-	require.Len(t, choices, 1, "duds are never offered")
-	assert.Equal(t, "Candy Cane", choices[0].Name)
 }
 
 // Admin & player commands
@@ -813,7 +888,7 @@ func TestMemberRemoveCancelsTrades(t *testing.T) {
 	m, c, db := newTestModule(t, nil)
 	give(t, db, "alice", "Candy Cane")
 	give(t, db, "bob", "Eggnog")
-	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")))
+	offerTrade(t, m, "alice", "bob", []string{"Candy Cane"}, []string{"Eggnog"})
 	m.OnGuildMemberRemove(m.session, &discordgo.GuildMemberRemove{Member: &discordgo.Member{GuildID: "guild1", User: &discordgo.User{ID: "bob"}}})
 	e := (*c.edits[len(c.edits)-1].Embeds)[0]
 	assert.Equal(t, "🚫 Trade Cancelled", e.Title)

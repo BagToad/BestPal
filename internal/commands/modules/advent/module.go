@@ -94,6 +94,9 @@ type Module struct {
 	stalePanelChannel string
 	// tradeMu serializes trade resolution so a card is only updated once.
 	tradeMu sync.Mutex
+	// wizMu guards drafts, the in-progress /trade forms.
+	wizMu  sync.Mutex
+	drafts map[string]*tradeDraft
 }
 
 // New creates the advent module.
@@ -326,6 +329,8 @@ func (m *Module) HandleComponent(s *discordgo.Session, i *discordgo.InteractionC
 	switch {
 	case cid == openDoorID:
 		m.handleOpenDoor(s, i)
+	case strings.HasPrefix(cid, wizardPfx):
+		m.handleWizard(s, i, cid)
 	case strings.HasPrefix(cid, "advent:trade:"):
 		m.handleTradeButton(s, i, cid)
 	case strings.HasPrefix(cid, bonusClaimPfx):
@@ -335,15 +340,13 @@ func (m *Module) HandleComponent(s *discordgo.Session, i *discordgo.InteractionC
 	}
 }
 
-// HandleAutocomplete serves /trade and /advent-admin item options.
+// HandleAutocomplete serves /advent-admin item options.
 func (m *Module) HandleAutocomplete(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	data := i.ApplicationCommandData()
 	choices := []*discordgo.ApplicationCommandOptionChoice{}
 	if m.store != nil {
 		var names []string
 		switch data.Name {
-		case "trade":
-			names = m.tradeSuggestions(i)
 		case "advent-admin":
 			opts := data.Options
 			if len(opts) == 1 && opts[0].Type == discordgo.ApplicationCommandOptionSubCommand {

@@ -2,7 +2,6 @@ package advent
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"gamerpal/internal/database"
@@ -313,26 +312,6 @@ func pluralPts(n int64) string {
 		return fmt.Sprintf("%d pt", n)
 	}
 	return fmt.Sprintf("%d pts", n)
-}
-
-// suggestTradable lists catalog set pieces the holdings include whose names
-// contain query, sorted by name, at most 25.
-func suggestTradable(h Holdings, query string) []string {
-	q := strings.ToLower(strings.TrimSpace(query))
-	var out []string
-	for _, it := range allItems {
-		if it.Dud() || held(h, it.Name) <= 0 {
-			continue
-		}
-		if strings.Contains(strings.ToLower(it.Name), q) {
-			out = append(out, it.Name)
-		}
-	}
-	sort.Strings(out)
-	if len(out) > 25 {
-		out = out[:25]
-	}
-	return out
 }
 
 // suggestCatalog lists any catalog items whose names contain query.

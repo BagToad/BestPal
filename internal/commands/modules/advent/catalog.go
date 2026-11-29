@@ -69,7 +69,7 @@ func (it *Item) Dud() bool { return it.Set == nil }
 const highValueMark = "✨"
 
 // dudIcon marks soulbound duds: trinkets outside the set colours.
-const dudIcon = "🪩"
+const dudIcon = "🥑"
 
 // Icon is the item's colour (plus ✨ when high-value), or the dud icon.
 func (it *Item) Icon() string {

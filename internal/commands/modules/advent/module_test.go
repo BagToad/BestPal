@@ -257,7 +257,7 @@ func TestDoorFlow(t *testing.T) {
 	assert.Equal(t, logID, logEdit.ID)
 	line := (*logEdit.Embeds)[0].Description
 	assert.Contains(t, line, "<@alice> opened **Day 4** *(catch-up)*: ")
-	assert.Contains(t, line, "🪩 *Empty Gift Card*")
+	assert.Contains(t, line, "🥑 *Empty Gift Card*")
 	assert.NotContains(t, line, "Candy", "set pieces show as colours only")
 	assert.NotNil(t, logEdit.AllowedMentions)
 
@@ -730,7 +730,7 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	m.handleCollection(m.session, command("advent", "alice", 0))
 	e := lastResponse(t, c).Data.Embeds[0]
 	assert.Contains(t, e.Description, "**1 pt** · Rank **#1** · **1** sets")
-	assert.Contains(t, e.Description, "🪩 **1** duds")
+	assert.Contains(t, e.Description, "🥑 **1** duds")
 	assert.Contains(t, e.Description, "bonus ready")
 	assert.Contains(t, e.Fields[0].Value, "❤️ Holiday Candies ✅×1 · need **3** more")
 	assert.Contains(t, e.Fields[0].Value, "🤎 Cozy Hot Drinks · need **4** more", "pieces outside advent_pieces don't count")

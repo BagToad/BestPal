@@ -830,14 +830,14 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	assert.Equal(t, discordgo.MessageFlagsEphemeral, inv.Flags)
 	ie := inv.Embeds[0]
 	assert.Equal(t, "🎒 Holiday Inventory", ie.Title)
-	assert.Equal(t, "❤️ Holiday Candies · 1 set completed", ie.Fields[0].Name)
-	assert.Equal(t, "Candy Cane ×3 · *2 spare*\nChocolate Orange ×1\nPeppermint Bark ×1\nRibbon Candy ×2 · *1 spare*", ie.Fields[0].Value)
-	assert.Equal(t, "🤎 Cozy Hot Drinks", ie.Fields[1].Name)
-	assert.Equal(t, "Eggnog ×1", ie.Fields[1].Value)
+	assert.Equal(t, "❤️ 1x - Holiday Candies", ie.Fields[0].Name)
+	assert.Equal(t, "3x - Candy Cane\n1x - Chocolate Orange\n1x - Peppermint Bark\n2x - Ribbon Candy", ie.Fields[0].Value)
+	assert.Equal(t, "🤎 0x - Cozy Hot Drinks", ie.Fields[1].Name)
+	assert.Equal(t, "1x - Eggnog", ie.Fields[1].Value)
 	assert.Equal(t, "Not started", ie.Fields[2].Name)
 	assert.Contains(t, ie.Fields[2].Value, "💜✨")
 	assert.Equal(t, "🥑 Duds (soulbound)", ie.Fields[3].Name)
-	assert.Equal(t, "Wet Mitten ×1", ie.Fields[3].Value)
+	assert.Equal(t, "1x - Wet Mitten", ie.Fields[3].Value)
 
 	m.handleLeaderboard(m.session, command("advent-leaderboard", "bob", 0))
 	lb := lastResponse(t, c).Data.Embeds[0]

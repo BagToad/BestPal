@@ -703,7 +703,7 @@ func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank i
 }
 
 // inventoryEmbed is /advent detailed: every item held, grouped by set, with
-// completed copies and spares (copies beyond what your sets use) for trading.
+// how many copies of each set are completed.
 func inventoryEmbed(userID string, h Holdings) *discordgo.MessageEmbed {
 	sc := scoreHoldings(h)
 	embed := &discordgo.MessageEmbed{
@@ -714,18 +714,13 @@ func inventoryEmbed(userID string, h Holdings) *discordgo.MessageEmbed {
 	var untouched []string
 	for _, s := range sets {
 		done := sc.Completed[s.ID]
-		keep := max(done, 1)
 		var lines []string
 		for _, name := range s.Items {
 			n := held(h, name)
 			if n <= 0 {
 				continue
 			}
-			line := fmt.Sprintf("%s ×%d", name, n)
-			if spare := n - keep; spare > 0 {
-				line += fmt.Sprintf(" · *%d spare*", spare)
-			}
-			lines = append(lines, line)
+			lines = append(lines, fmt.Sprintf("%dx - %s", n, name))
 		}
 		label := s.Color
 		if s.Tier == TierHighValue {
@@ -735,13 +730,7 @@ func inventoryEmbed(userID string, h Holdings) *discordgo.MessageEmbed {
 			untouched = append(untouched, label)
 			continue
 		}
-		title := label + " " + s.Name
-		switch {
-		case done == 1:
-			title += " · 1 set completed"
-		case done > 1:
-			title += fmt.Sprintf(" · %d sets completed", done)
-		}
+		title := fmt.Sprintf("%s %dx - %s", label, done, s.Name)
 		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
 			Name:  title,
 			Value: truncateField(strings.Join(lines, "\n")),
@@ -756,7 +745,7 @@ func inventoryEmbed(userID string, h Holdings) *discordgo.MessageEmbed {
 	var duds []string
 	for _, d := range dudItems {
 		if n := held(h, d.Name); n > 0 {
-			duds = append(duds, fmt.Sprintf("%s ×%d", d.Name, n))
+			duds = append(duds, fmt.Sprintf("%dx - %s", n, d.Name))
 		}
 	}
 	if len(duds) > 0 {
@@ -765,7 +754,7 @@ func inventoryEmbed(userID string, h Holdings) *discordgo.MessageEmbed {
 			Value: truncateField(strings.Join(duds, "\n")),
 		})
 	}
-	embed.Footer = &discordgo.MessageEmbedFooter{Text: "Spares are copies your sets don't need. Trade them with /trade."}
+	embed.Footer = &discordgo.MessageEmbedFooter{Text: "The number by each set is how many you've completed."}
 	return embed
 }
 

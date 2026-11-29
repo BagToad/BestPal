@@ -657,7 +657,7 @@ func legendText() string {
 		}
 		fmt.Fprintf(&b, "%s%s %d pieces · %s per set\n", strings.Join(colors, ""), mark, pieces, pluralPts(tier.Points()))
 	}
-	b.WriteString(uncollectedMark + " = uncollected · ✅ = completed sets\n")
+	b.WriteString(uncollectedMark + " = uncollected\n")
 	b.WriteString("A set needs one of each **different** piece in its colour; duplicates don't count.\n")
 	b.WriteString(dudIcon + " Duds are soulbound trinkets: no points, no trades.")
 	return b.String()
@@ -683,9 +683,6 @@ func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank i
 			line += highValueMark
 		}
 		line += " " + s.Name + ": " + progressHearts(h, s)
-		if n := sc.Completed[s.ID]; n > 0 {
-			line += fmt.Sprintf(" ✅×%d", n)
-		}
 		lines = append(lines, line)
 	}
 	return &discordgo.MessageEmbed{

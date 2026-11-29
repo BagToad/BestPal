@@ -91,7 +91,7 @@ func (m *Module) lookupLeaderboard(guildID, callerID, thing string) *leaderboard
 	if thing == "" {
 		return &leaderboardResult{Status: "none", Note: "no thing given"}
 	}
-	name, entries, err := m.leaderboard(m.session, guildID, thing)
+	name, entries, err := m.leaderboard(m.session, guildID, "", thing)
 	if err != nil {
 		m.config.Logger.Errorf("score agent tool: failed to load leaderboard for %q: %v", thing, err)
 		return &leaderboardResult{Status: "unavailable", Note: "failed to load leaderboard"}

@@ -48,6 +48,12 @@ func scoreItemKey(name string) string {
 	return strings.ToLower(NormalizeScoreItemName(name))
 }
 
+// ScoreCollectionKey is the lookup key for a collection name; "" is the
+// general things bucket.
+func ScoreCollectionKey(collection string) string {
+	return strings.ToLower(NormalizeScoreItemName(collection))
+}
+
 func validateScoreItem(name string, count int64) (string, error) {
 	name = NormalizeScoreItemName(name)
 	if name == "" {
@@ -59,14 +65,19 @@ func validateScoreItem(name string, count int64) (string, error) {
 	return name, nil
 }
 
-// GiveScoreItem adds count of a thing to a user, stacking onto an existing
-// thing of the same name. The first-given spelling of the name is kept.
+// GiveScoreItem adds count of a general thing to a user, stacking onto an
+// existing thing of the same name. The first-given spelling of the name is kept.
 func (db *DB) GiveScoreItem(guildID, userID, name string, count int64) (GiveResult, error) {
+	return db.GiveScoreItemInCollection(guildID, userID, "", name, count)
+}
+
+// GiveScoreItemInCollection is GiveScoreItem for a named collection; "" is
+// the general things bucket.
+func (db *DB) GiveScoreItemInCollection(guildID, userID, collection, name string, count int64) (GiveResult, error) {
 	name, err := validateScoreItem(name, count)
 	if err != nil {
 		return 0, err
 	}
-	key := scoreItemKey(name)
 
 	tx, err := db.conn.Begin()
 	if err != nil {
@@ -74,16 +85,32 @@ func (db *DB) GiveScoreItem(guildID, userID, name string, count int64) (GiveResu
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	result, err := addScoreItem(tx, guildID, userID, collection, name, count)
+	if err != nil || result != GiveApplied {
+		return result, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("failed to commit give: %w", err)
+	}
+	return GiveApplied, nil
+}
+
+// addScoreItem adds count of an already validated thing inside a transaction.
+func addScoreItem(q queryer, guildID, userID, collection, name string, count int64) (GiveResult, error) {
+	key := scoreItemKey(name)
+	collection = NormalizeScoreItemName(collection)
+	ckey := ScoreCollectionKey(collection)
+
 	var held int64
-	err = tx.QueryRow(
-		`SELECT count FROM score_items WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
-		guildID, userID, key,
+	err := q.QueryRow(
+		`SELECT count FROM score_items WHERE guild_id = ? AND user_id = ? AND collection_key = ? AND name_key = ?`,
+		guildID, userID, ckey, key,
 	).Scan(&held)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		if _, err := tx.Exec(
-			`INSERT INTO score_items (guild_id, user_id, name, name_key, count) VALUES (?, ?, ?, ?, ?)`,
-			guildID, userID, name, key, count,
+		if _, err := q.Exec(
+			`INSERT INTO score_items (guild_id, user_id, collection, collection_key, name, name_key, count) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			guildID, userID, collection, ckey, name, key, count,
 		); err != nil {
 			return 0, fmt.Errorf("failed to insert score item: %w", err)
 		}
@@ -92,55 +119,69 @@ func (db *DB) GiveScoreItem(guildID, userID, name string, count int64) (GiveResu
 	case held > math.MaxInt64-count:
 		return GiveOverflow, nil
 	default:
-		if _, err := tx.Exec(
+		if _, err := q.Exec(
 			`UPDATE score_items SET count = count + ?, updated_at = CURRENT_TIMESTAMP
-			 WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
-			count, guildID, userID, key,
+			 WHERE guild_id = ? AND user_id = ? AND collection_key = ? AND name_key = ?`,
+			count, guildID, userID, ckey, key,
 		); err != nil {
 			return 0, fmt.Errorf("failed to update score item: %w", err)
 		}
 	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("failed to commit give: %w", err)
-	}
 	return GiveApplied, nil
 }
 
-// TakeScoreItem removes count of a thing from a user, deleting it when none
-// are left. Taking more than the user has changes nothing; held is the amount
-// the user had (0 when not held).
+// TakeScoreItem removes count of a general thing from a user, deleting it
+// when none are left. Taking more than the user has changes nothing; held is
+// the amount the user had (0 when not held).
 func (db *DB) TakeScoreItem(guildID, userID, name string, count int64) (result TakeResult, held int64, err error) {
+	return db.TakeScoreItemInCollection(guildID, userID, "", name, count)
+}
+
+// TakeScoreItemInCollection is TakeScoreItem for a named collection.
+func (db *DB) TakeScoreItemInCollection(guildID, userID, collection, name string, count int64) (result TakeResult, held int64, err error) {
 	name, err = validateScoreItem(name, count)
 	if err != nil {
 		return 0, 0, err
 	}
-	return db.takeScoreItem(guildID, userID, name, count)
+	return db.takeScoreItem(guildID, userID, collection, name, count)
 }
 
-// TakeAllScoreItem removes a thing from a user entirely; held is the amount
-// the user had (0 when not held).
+// TakeAllScoreItem removes a general thing from a user entirely; held is the
+// amount the user had (0 when not held).
 func (db *DB) TakeAllScoreItem(guildID, userID, name string) (result TakeResult, held int64, err error) {
 	name, err = validateScoreItem(name, 1)
 	if err != nil {
 		return 0, 0, err
 	}
-	return db.takeScoreItem(guildID, userID, name, 0)
+	return db.takeScoreItem(guildID, userID, "", name, 0)
 }
 
 // takeScoreItem removes count of a thing, or all of it when count is 0.
-func (db *DB) takeScoreItem(guildID, userID, name string, count int64) (result TakeResult, held int64, err error) {
-	key := scoreItemKey(name)
-
+func (db *DB) takeScoreItem(guildID, userID, collection, name string, count int64) (result TakeResult, held int64, err error) {
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to begin take transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	err = tx.QueryRow(
-		`SELECT count FROM score_items WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
-		guildID, userID, key,
+	result, held, err = removeScoreItem(tx, guildID, userID, collection, name, count)
+	if err != nil || result != TakeApplied {
+		return result, held, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("failed to commit take: %w", err)
+	}
+	return TakeApplied, held, nil
+}
+
+// removeScoreItem removes count of a thing (all of it when count is 0) inside
+// a transaction.
+func removeScoreItem(q queryer, guildID, userID, collection, name string, count int64) (result TakeResult, held int64, err error) {
+	key := scoreItemKey(name)
+	ckey := ScoreCollectionKey(collection)
+	err = q.QueryRow(
+		`SELECT count FROM score_items WHERE guild_id = ? AND user_id = ? AND collection_key = ? AND name_key = ?`,
+		guildID, userID, ckey, key,
 	).Scan(&held)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -150,35 +191,40 @@ func (db *DB) takeScoreItem(guildID, userID, name string, count int64) (result T
 	case held < count:
 		return TakeInsufficient, held, nil
 	case count == 0 || held == count:
-		_, err = tx.Exec(
-			`DELETE FROM score_items WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
-			guildID, userID, key,
+		_, err = q.Exec(
+			`DELETE FROM score_items WHERE guild_id = ? AND user_id = ? AND collection_key = ? AND name_key = ?`,
+			guildID, userID, ckey, key,
 		)
 	default:
-		_, err = tx.Exec(
+		_, err = q.Exec(
 			`UPDATE score_items SET count = count - ?, updated_at = CURRENT_TIMESTAMP
-			 WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
-			count, guildID, userID, key,
+			 WHERE guild_id = ? AND user_id = ? AND collection_key = ? AND name_key = ?`,
+			count, guildID, userID, ckey, key,
 		)
 	}
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to update score item: %w", err)
 	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, 0, fmt.Errorf("failed to commit take: %w", err)
-	}
 	return TakeApplied, held, nil
 }
 
-// GetScoreItems returns everything a user holds in a guild, in the order the
-// things were first given.
+// GetScoreItems returns every general thing a user holds in a guild, in the
+// order the things were first given.
 func (db *DB) GetScoreItems(guildID, userID string) ([]ScoreItem, error) {
-	rows, err := db.conn.Query(`
+	return db.GetScoreItemsInCollection(guildID, userID, "")
+}
+
+// GetScoreItemsInCollection is GetScoreItems for a named collection.
+func (db *DB) GetScoreItemsInCollection(guildID, userID, collection string) ([]ScoreItem, error) {
+	return getScoreItems(db.conn, guildID, userID, collection)
+}
+
+func getScoreItems(q queryer, guildID, userID, collection string) ([]ScoreItem, error) {
+	rows, err := q.Query(`
 		SELECT name, count FROM score_items
-		WHERE guild_id = ? AND user_id = ?
+		WHERE guild_id = ? AND user_id = ? AND collection_key = ?
 		ORDER BY id ASC
-	`, guildID, userID)
+	`, guildID, userID, ScoreCollectionKey(collection))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get score items: %w", err)
 	}
@@ -202,11 +248,16 @@ func (db *DB) GetScoreItems(guildID, userID string) ([]ScoreItem, error) {
 // across all members, each spelled as it was first given, in first-given
 // order. Totals saturate at math.MaxInt64 rather than overflowing.
 func (db *DB) GetScoreItemTotals(guildID string) ([]ScoreItem, error) {
+	return db.GetScoreItemTotalsInCollection(guildID, "")
+}
+
+// GetScoreItemTotalsInCollection is GetScoreItemTotals for a named collection.
+func (db *DB) GetScoreItemTotalsInCollection(guildID, collection string) ([]ScoreItem, error) {
 	rows, err := db.conn.Query(`
 		SELECT name, name_key, count FROM score_items
-		WHERE guild_id = ?
+		WHERE guild_id = ? AND collection_key = ?
 		ORDER BY id ASC
-	`, guildID)
+	`, guildID, ScoreCollectionKey(collection))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get score item totals: %w", err)
 	}
@@ -247,20 +298,26 @@ const maxScoreItemSuggestions = 25
 // once, spelled as it was first given. Things nobody holds any more are gone
 // from the table, so they are never suggested.
 func (db *DB) SuggestScoreItemNames(guildID, userID, query string) ([]string, error) {
-	return db.scoreItemNames(guildID, userID, query, maxScoreItemSuggestions)
+	return db.scoreItemNames(guildID, userID, "", query, maxScoreItemSuggestions)
+}
+
+// SuggestScoreItemNamesInCollection is SuggestScoreItemNames for a named
+// collection.
+func (db *DB) SuggestScoreItemNamesInCollection(guildID, userID, collection, query string) ([]string, error) {
+	return db.scoreItemNames(guildID, userID, collection, query, maxScoreItemSuggestions)
 }
 
 // ListScoreItemNames returns the distinct names of things currently held in a
 // guild, alphabetically, each spelled as it was first given, capped at limit.
 func (db *DB) ListScoreItemNames(guildID string, limit int) ([]string, error) {
-	return db.scoreItemNames(guildID, "", "", limit)
+	return db.scoreItemNames(guildID, "", "", "", limit)
 }
 
-func (db *DB) scoreItemNames(guildID, userID, query string, limit int) ([]string, error) {
+func (db *DB) scoreItemNames(guildID, userID, collection, query string, limit int) ([]string, error) {
 	sqlQuery := `
 		SELECT name, MIN(id) AS first_id FROM score_items
-		WHERE guild_id = ? AND instr(name_key, ?) > 0`
-	args := []any{guildID, scoreItemKey(query)}
+		WHERE guild_id = ? AND collection_key = ? AND instr(name_key, ?) > 0`
+	args := []any{guildID, ScoreCollectionKey(collection), scoreItemKey(query)}
 	if userID != "" {
 		sqlQuery += ` AND user_id = ?`
 		args = append(args, userID)
@@ -301,10 +358,16 @@ type ScoreLeaderboardEntry struct {
 // name is the thing's first-given
 // spelling, or "" when nobody holds it.
 func (db *DB) GetScoreLeaderboard(guildID, thing string, limit int) (name string, entries []ScoreLeaderboardEntry, err error) {
+	return db.GetScoreLeaderboardInCollection(guildID, "", thing, limit)
+}
+
+// GetScoreLeaderboardInCollection is GetScoreLeaderboard for a named collection.
+func (db *DB) GetScoreLeaderboardInCollection(guildID, collection, thing string, limit int) (name string, entries []ScoreLeaderboardEntry, err error) {
 	key := scoreItemKey(thing)
+	ckey := ScoreCollectionKey(collection)
 	err = db.conn.QueryRow(
-		`SELECT name FROM score_items s WHERE guild_id = ? AND name_key = ? ORDER BY id ASC LIMIT 1`,
-		guildID, key,
+		`SELECT name FROM score_items s WHERE guild_id = ? AND collection_key = ? AND name_key = ? ORDER BY id ASC LIMIT 1`,
+		guildID, ckey, key,
 	).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, nil
@@ -315,10 +378,10 @@ func (db *DB) GetScoreLeaderboard(guildID, thing string, limit int) (name string
 
 	rows, err := db.conn.Query(`
 		SELECT user_id, count FROM score_items s
-		WHERE guild_id = ? AND name_key = ?
+		WHERE guild_id = ? AND collection_key = ? AND name_key = ?
 		ORDER BY count DESC, id ASC
 		LIMIT ?
-	`, guildID, key, limit)
+	`, guildID, ckey, key, limit)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to get score leaderboard: %w", err)
 	}
@@ -341,10 +404,16 @@ func (db *DB) GetScoreLeaderboard(guildID, thing string, limit int) (name string
 // rank: one more than the number of members who hold
 // strictly more, so ties share a rank. count is 0 when the user holds none.
 func (db *DB) GetScoreRank(guildID, thing, userID string) (count int64, rank int, err error) {
+	return db.GetScoreRankInCollection(guildID, "", thing, userID)
+}
+
+// GetScoreRankInCollection is GetScoreRank for a named collection.
+func (db *DB) GetScoreRankInCollection(guildID, collection, thing, userID string) (count int64, rank int, err error) {
 	key := scoreItemKey(thing)
+	ckey := ScoreCollectionKey(collection)
 	err = db.conn.QueryRow(
-		`SELECT count FROM score_items WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
-		guildID, userID, key,
+		`SELECT count FROM score_items WHERE guild_id = ? AND user_id = ? AND collection_key = ? AND name_key = ?`,
+		guildID, userID, ckey, key,
 	).Scan(&count)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, nil
@@ -353,8 +422,8 @@ func (db *DB) GetScoreRank(guildID, thing, userID string) (count int64, rank int
 		return 0, 0, fmt.Errorf("failed to look up score rank: %w", err)
 	}
 	err = db.conn.QueryRow(
-		`SELECT COUNT(*) + 1 FROM score_items s WHERE guild_id = ? AND name_key = ? AND count > ?`,
-		guildID, key, count,
+		`SELECT COUNT(*) + 1 FROM score_items s WHERE guild_id = ? AND collection_key = ? AND name_key = ? AND count > ?`,
+		guildID, ckey, key, count,
 	).Scan(&rank)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to compute score rank: %w", err)
@@ -362,8 +431,8 @@ func (db *DB) GetScoreRank(guildID, thing, userID string) (count int64, rank int
 	return count, rank, nil
 }
 
-// PurgeScoreMember deletes everything a user holds in a guild, e.g. after they
-// leave it.
+// PurgeScoreMember deletes everything a user holds in a guild, across every
+// collection, e.g. after they leave it.
 func (db *DB) PurgeScoreMember(guildID, userID string) error {
 	if _, err := db.conn.Exec(
 		`DELETE FROM score_items WHERE guild_id = ? AND user_id = ?`,
@@ -387,7 +456,7 @@ const (
 	RenameOverflow
 )
 
-// RenameScoreItem renames a thing for everyone in a guild. Holders who
+// RenameScoreItem renames a general thing for everyone in a guild. Holders who
 // already have the new thing get the counts merged. The new spelling becomes
 // the display name for everyone holding it. people is how many users held the
 // old thing.
@@ -411,7 +480,7 @@ func (db *DB) RenameScoreItem(guildID, from, to string) (result RenameResult, pe
 		count  int64
 	}
 	rows, err := tx.Query(
-		`SELECT user_id, count FROM score_items WHERE guild_id = ? AND name_key = ?`,
+		`SELECT user_id, count FROM score_items WHERE guild_id = ? AND collection_key = '' AND name_key = ?`,
 		guildID, fromKey,
 	)
 	if err != nil {
@@ -438,14 +507,14 @@ func (db *DB) RenameScoreItem(guildID, from, to string) (result RenameResult, pe
 		for _, h := range held {
 			var existing int64
 			err := tx.QueryRow(
-				`SELECT count FROM score_items WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
+				`SELECT count FROM score_items WHERE guild_id = ? AND user_id = ? AND collection_key = '' AND name_key = ?`,
 				guildID, h.userID, toKey,
 			).Scan(&existing)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 				_, err = tx.Exec(
 					`UPDATE score_items SET name_key = ?, updated_at = CURRENT_TIMESTAMP
-					 WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
+					 WHERE guild_id = ? AND user_id = ? AND collection_key = '' AND name_key = ?`,
 					toKey, guildID, h.userID, fromKey,
 				)
 			case err != nil:
@@ -455,11 +524,11 @@ func (db *DB) RenameScoreItem(guildID, from, to string) (result RenameResult, pe
 			default:
 				if _, err = tx.Exec(
 					`UPDATE score_items SET count = count + ?, updated_at = CURRENT_TIMESTAMP
-					 WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
+					 WHERE guild_id = ? AND user_id = ? AND collection_key = '' AND name_key = ?`,
 					h.count, guildID, h.userID, toKey,
 				); err == nil {
 					_, err = tx.Exec(
-						`DELETE FROM score_items WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
+						`DELETE FROM score_items WHERE guild_id = ? AND user_id = ? AND collection_key = '' AND name_key = ?`,
 						guildID, h.userID, fromKey,
 					)
 				}
@@ -471,7 +540,7 @@ func (db *DB) RenameScoreItem(guildID, from, to string) (result RenameResult, pe
 	}
 
 	if _, err := tx.Exec(
-		`UPDATE score_items SET name = ?, updated_at = CURRENT_TIMESTAMP WHERE guild_id = ? AND name_key = ?`,
+		`UPDATE score_items SET name = ?, updated_at = CURRENT_TIMESTAMP WHERE guild_id = ? AND collection_key = '' AND name_key = ?`,
 		to, guildID, toKey,
 	); err != nil {
 		return 0, 0, fmt.Errorf("failed to respell score item: %w", err)
@@ -482,14 +551,14 @@ func (db *DB) RenameScoreItem(guildID, from, to string) (result RenameResult, pe
 	return RenameApplied, len(held), nil
 }
 
-// WipeScoreItem removes a thing from everyone in a guild, as if it was never
+// WipeScoreItem removes a general thing from everyone in a guild, as if it was never
 // given. people is how many users held it.
 func (db *DB) WipeScoreItem(guildID, thing string) (people int, err error) {
 	if thing, err = validateScoreItem(thing, 1); err != nil {
 		return 0, err
 	}
 	res, err := db.conn.Exec(
-		`DELETE FROM score_items WHERE guild_id = ? AND name_key = ?`,
+		`DELETE FROM score_items WHERE guild_id = ? AND collection_key = '' AND name_key = ?`,
 		guildID, scoreItemKey(thing),
 	)
 	if err != nil {
@@ -500,4 +569,97 @@ func (db *DB) WipeScoreItem(guildID, thing string) (people int, err error) {
 		return 0, fmt.Errorf("failed to count wiped score items: %w", err)
 	}
 	return int(n), nil
+}
+
+// ListScoreCollections returns the named collections with things held in a
+// guild, alphabetically, each spelled as it was first given. The general
+// things bucket ("") is not included.
+func (db *DB) ListScoreCollections(guildID string) ([]string, error) {
+	rows, err := db.conn.Query(`
+		SELECT collection, MIN(id) FROM score_items
+		WHERE guild_id = ? AND collection_key != ''
+		GROUP BY collection_key ORDER BY collection_key
+	`, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list score collections: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var name string
+		var firstID int64
+		if err := rows.Scan(&name, &firstID); err != nil {
+			return nil, fmt.Errorf("failed to scan score collection: %w", err)
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
+// migrateScoreItems rebuilds a score_items table created before collections
+// existed. Its old UNIQUE (guild_id, user_id, name_key) key can't be altered
+// in place, so the table is copied into the new shape in one transaction.
+// Existing rows become general things (collection "").
+func (db *DB) migrateScoreItems() error {
+	hasCollection, err := tableHasColumn(db.conn, "score_items", "collection")
+	if err != nil {
+		return err
+	}
+	if !hasCollection {
+		tx, err := db.conn.Begin()
+		if err != nil {
+			return fmt.Errorf("failed to begin score_items migration: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		for _, stmt := range []string{
+			`CREATE TABLE score_items_new (
+				id             INTEGER PRIMARY KEY,
+				guild_id       TEXT NOT NULL,
+				user_id        TEXT NOT NULL,
+				name           TEXT NOT NULL,
+				name_key       TEXT NOT NULL,
+				count          INTEGER NOT NULL,
+				created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+				updated_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+				collection     TEXT NOT NULL DEFAULT '',
+				collection_key TEXT NOT NULL DEFAULT '',
+				UNIQUE (guild_id, user_id, collection_key, name_key)
+			)`,
+			`INSERT INTO score_items_new (id, guild_id, user_id, name, name_key, count, created_at, updated_at, collection, collection_key)
+			 SELECT id, guild_id, user_id, name, name_key, count, created_at, updated_at, '', '' FROM score_items`,
+			`DROP TABLE score_items`,
+			`ALTER TABLE score_items_new RENAME TO score_items`,
+		} {
+			if _, err := tx.Exec(stmt); err != nil {
+				return fmt.Errorf("failed to migrate score_items: %w", err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("failed to commit score_items migration: %w", err)
+		}
+	}
+	if _, err := db.conn.Exec(`CREATE INDEX IF NOT EXISTS idx_score_items_guild_collection ON score_items(guild_id, collection_key)`); err != nil {
+		return fmt.Errorf("failed to index score_items collections: %w", err)
+	}
+	return nil
+}
+
+// tableHasColumn reports whether a table has a column.
+func tableHasColumn(q queryer, table, column string) (bool, error) {
+	rows, err := q.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, fmt.Errorf("failed to read %s schema: %w", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+	found := false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, fmt.Errorf("failed to scan %s schema: %w", table, err)
+		}
+		if name == column {
+			found = true
+		}
+	}
+	return found, rows.Err()
 }

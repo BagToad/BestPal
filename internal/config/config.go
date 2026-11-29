@@ -237,6 +237,14 @@ func setDefaults(v *viper.Viper) {
 	// slide puzzle defaults: 5x5 grid, one community move every 8 hours
 	v.SetDefault("slide_puzzle_grid_size", 5)
 	v.SetDefault("slide_puzzle_round_duration", "8h")
+	v.SetDefault("advent_enabled", false)
+	v.SetDefault("advent_start_date", AdventDefaultStartDate)
+	v.SetDefault("advent_total_days", AdventDefaultTotalDays)
+	v.SetDefault("advent_reset_timezone", AdventDefaultTimezone)
+	v.SetDefault("advent_reset_hour", 0)
+	v.SetDefault("advent_items_per_door", AdventDefaultItemsPerDoor)
+	v.SetDefault("advent_post_trade_hours", AdventDefaultPostTradeHours)
+	v.SetDefault("advent_collection_name", AdventDefaultCollection)
 }
 
 // validateConfig validates that all required configuration fields are present

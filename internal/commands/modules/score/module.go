@@ -16,6 +16,8 @@ import (
 
 const (
 	maxThingLength = 100
+	// maxCollectionLength caps the collection option.
+	maxCollectionLength = 60
 	// Discord rejects message content longer than 2000 characters.
 	maxMessageLength = 2000
 	// leaderboardSize is how many users /leaderboard lists.
@@ -36,6 +38,28 @@ type store interface {
 	PurgeScoreMember(guildID, userID string) error
 	RenameScoreItem(guildID, from, to string) (database.RenameResult, int, error)
 	WipeScoreItem(guildID, thing string) (int, error)
+
+	// Collection-aware reads for /score, /things and /leaderboard. The ""
+	// collection is general things, the same as the methods above.
+	GetScoreItemsInCollection(guildID, userID, collection string) ([]database.ScoreItem, error)
+	GetScoreItemTotalsInCollection(guildID, collection string) ([]database.ScoreItem, error)
+	GetScoreLeaderboardInCollection(guildID, collection, thing string, limit int) (string, []database.ScoreLeaderboardEntry, error)
+	GetScoreRankInCollection(guildID, collection, thing, userID string) (int64, int, error)
+	SuggestScoreItemNamesInCollection(guildID, userID, collection, query string) ([]string, error)
+	ListScoreCollections(guildID string) ([]string, error)
+}
+
+// collectionOption is the optional collection filter on /score, /things and
+// /leaderboard. Omitting it means general things.
+func collectionOption() *discordgo.ApplicationCommandOption {
+	return &discordgo.ApplicationCommandOption{
+		Type:         discordgo.ApplicationCommandOptionString,
+		Name:         "collection",
+		Description:  "Which collection to look in (defaults to general things)",
+		Required:     false,
+		MaxLength:    maxCollectionLength,
+		Autocomplete: true,
+	}
 }
 
 // discordOps wraps the Discord calls the handlers make so tests can capture them.
@@ -177,6 +201,7 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 					Description: "Whose score to show (defaults to you)",
 					Required:    false,
 				},
+				collectionOption(),
 			},
 		},
 		HandlerFunc: m.handleScore,
@@ -196,6 +221,7 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 					MaxLength:    maxThingLength,
 					Autocomplete: true,
 				},
+				collectionOption(),
 			},
 		},
 		HandlerFunc: m.handleLeaderboard,
@@ -206,6 +232,7 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 			Name:        "things",
 			Description: "Pull 3 random things out of the hat",
 			Contexts:    &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
+			Options:     []*discordgo.ApplicationCommandOption{collectionOption()},
 		},
 		HandlerFunc: m.handleHat,
 	}
@@ -380,8 +407,8 @@ func (m *Module) handleChange(s *discordgo.Session, i *discordgo.InteractionCrea
 // currently holds are suggested.
 func (m *Module) HandleAutocomplete(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	data := i.ApplicationCommandData()
-	var query, userID string
-	focusedThing := false
+	var query, userID, collectionQuery string
+	focusedThing, focusedCollection := false, false
 	opts := data.Options
 	if len(opts) == 1 && opts[0].Type == discordgo.ApplicationCommandOptionSubCommand {
 		opts = opts[0].Options
@@ -394,12 +421,29 @@ func (m *Module) HandleAutocomplete(s *discordgo.Session, i *discordgo.Interacti
 		case "user":
 			// Unresolved in autocomplete: the value is the raw user ID.
 			userID, _ = opt.Value.(string)
+		case "collection":
+			collectionQuery, _ = opt.Value.(string)
+			focusedCollection = opt.Focused
 		}
 	}
 
 	choices := []*discordgo.ApplicationCommandOptionChoice{}
+	if focusedCollection && m.store != nil {
+		names, err := m.suggestCollections(i.GuildID, collectionQuery)
+		if err != nil {
+			m.config.Logger.Errorf("%s: collection autocomplete failed: %v", data.Name, err)
+		}
+		for _, name := range names {
+			choices = append(choices, &discordgo.ApplicationCommandOptionChoice{Name: name, Value: name})
+		}
+	}
 	if focusedThing && m.store != nil {
-		names, err := m.suggest(i.GuildID, data.Name, userID, query)
+		collection := ""
+		if data.Name == "leaderboard" {
+			// An unknown collection simply suggests nothing.
+			collection = database.NormalizeScoreItemName(collectionQuery)
+		}
+		names, err := m.suggest(i.GuildID, data.Name, userID, collection, query)
 		if err != nil {
 			m.config.Logger.Errorf("%s: autocomplete failed: %v", data.Name, err)
 		}
@@ -416,7 +460,58 @@ func (m *Module) HandleAutocomplete(s *discordgo.Session, i *discordgo.Interacti
 	}
 }
 
-func (m *Module) suggest(guildID, command, userID, query string) ([]string, error) {
+// suggestCollections lists the server's collections whose name contains query.
+func (m *Module) suggestCollections(guildID, query string) ([]string, error) {
+	all, err := m.store.ListScoreCollections(guildID)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	var out []string
+	for _, name := range all {
+		if strings.Contains(strings.ToLower(name), q) {
+			out = append(out, name)
+		}
+		if len(out) == 25 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// resolveCollection reads the collection option. It returns the collection's
+// stored spelling ("" for general things), or ok=false after telling the user
+// the collection doesn't exist.
+func (m *Module) resolveCollection(s *discordgo.Session, i *discordgo.InteractionCreate) (string, bool) {
+	var raw string
+	for _, opt := range i.ApplicationCommandData().Options {
+		if opt.Name == "collection" {
+			raw = database.NormalizeScoreItemName(opt.StringValue())
+		}
+	}
+	if raw == "" {
+		return "", true
+	}
+	all, err := m.store.ListScoreCollections(i.GuildID)
+	if err != nil {
+		m.config.Logger.Errorf("score: failed to list collections: %v", err)
+		m.respondEphemeral(s, i, "❌ Failed to load collections.")
+		return "", false
+	}
+	key := database.ScoreCollectionKey(raw)
+	for _, name := range all {
+		if database.ScoreCollectionKey(name) == key {
+			return name, true
+		}
+	}
+	m.respondEphemeral(s, i, fmt.Sprintf("ℹ️ There's no collection called %s.", raw))
+	return "", false
+}
+
+func (m *Module) suggest(guildID, command, userID, collection, query string) ([]string, error) {
+	if collection != "" {
+		return m.store.SuggestScoreItemNamesInCollection(guildID, userID, collection, query)
+	}
 	if userID == "" || command == "give" {
 		// A give can stack onto anything that exists in the server, but the
 		// recipient's own things are listed first.
@@ -474,7 +569,12 @@ func (m *Module) handleScore(s *discordgo.Session, i *discordgo.InteractionCreat
 		return
 	}
 
-	items, err := m.store.GetScoreItems(i.GuildID, userID)
+	collection, ok := m.resolveCollection(s, i)
+	if !ok {
+		return
+	}
+
+	items, err := m.store.GetScoreItemsInCollection(i.GuildID, userID, collection)
 	if err != nil {
 		m.config.Logger.Errorf("score: failed to load items for user %s: %v", userID, err)
 		m.respondEphemeral(s, i, "❌ Failed to load the score.")
@@ -484,7 +584,7 @@ func (m *Module) handleScore(s *discordgo.Session, i *discordgo.InteractionCreat
 	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Content: buildScoreMessage(userID, items),
+			Content: buildScoreMessage(userID, collection, items),
 			// Show the mention without pinging anyone.
 			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
@@ -509,9 +609,14 @@ func (m *Module) handleLeaderboard(s *discordgo.Session, i *discordgo.Interactio
 		return
 	}
 
+	collection, ok := m.resolveCollection(s, i)
+	if !ok {
+		return
+	}
+
 	callerID := invokerID(i)
 
-	name, entries, err := m.leaderboard(s, i.GuildID, thing)
+	name, entries, err := m.leaderboard(s, i.GuildID, collection, thing)
 	if err != nil {
 		m.config.Logger.Errorf("leaderboard: failed to load %q: %v", thing, err)
 		m.respondEphemeral(s, i, "❌ Failed to load the leaderboard.")
@@ -523,7 +628,7 @@ func (m *Module) handleLeaderboard(s *discordgo.Session, i *discordgo.Interactio
 
 	var caller *rankedEntry
 	if callerID != "" && len(entries) > 0 && !containsUser(entries, callerID) {
-		count, rank, err := m.store.GetScoreRank(i.GuildID, thing, callerID)
+		count, rank, err := m.store.GetScoreRankInCollection(i.GuildID, collection, thing, callerID)
 		if err != nil {
 			m.config.Logger.Errorf("leaderboard: failed to rank user %s: %v", callerID, err)
 		} else if count > 0 {
@@ -534,7 +639,7 @@ func (m *Module) handleLeaderboard(s *discordgo.Session, i *discordgo.Interactio
 	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Content: buildLeaderboardMessage(name, entries, caller),
+			Content: buildLeaderboardMessage(collectionLabel(collection, name), entries, caller),
 			// Show the mentions without pinging anyone.
 			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
@@ -551,9 +656,9 @@ const maxLeaderboardRechecks = 3
 // the server. Anyone found to have left has their things purged and the list
 // is reloaded. This catches
 // departures the member-remove event missed, e.g. while the bot was offline.
-func (m *Module) leaderboard(s *discordgo.Session, guildID, thing string) (string, []database.ScoreLeaderboardEntry, error) {
+func (m *Module) leaderboard(s *discordgo.Session, guildID, collection, thing string) (string, []database.ScoreLeaderboardEntry, error) {
 	for attempt := 0; ; attempt++ {
-		name, entries, err := m.store.GetScoreLeaderboard(guildID, thing, leaderboardSize)
+		name, entries, err := m.store.GetScoreLeaderboardInCollection(guildID, collection, thing, leaderboardSize)
 		if err != nil {
 			return "", nil, err
 		}
@@ -621,6 +726,15 @@ func buildLeaderboardMessage(name string, entries []database.ScoreLeaderboardEnt
 		writeLeaderboardLine(&b, caller.rank, caller.ScoreLeaderboardEntry)
 	}
 	return b.String()
+}
+
+// collectionLabel names a thing within its collection, e.g. "Wet Mitten
+// (Holiday 2026)". General things are just their name.
+func collectionLabel(collection, name string) string {
+	if collection == "" {
+		return name
+	}
+	return fmt.Sprintf("%s (%s)", name, collection)
 }
 
 // writeLeaderboardLine escapes the rank's dot so Discord doesn't render the
@@ -697,7 +811,11 @@ func (m *Module) handleHat(s *discordgo.Session, i *discordgo.InteractionCreate)
 		m.respondEphemeral(s, i, "❌ Database is unavailable.")
 		return
 	}
-	totals, err := m.store.GetScoreItemTotals(i.GuildID)
+	collection, ok := m.resolveCollection(s, i)
+	if !ok {
+		return
+	}
+	totals, err := m.store.GetScoreItemTotalsInCollection(i.GuildID, collection)
 	if err != nil {
 		m.config.Logger.Errorf("things: failed to load the hat: %v", err)
 		m.respondEphemeral(s, i, "❌ Failed to reach into the hat.")
@@ -705,7 +823,11 @@ func (m *Module) handleHat(s *discordgo.Session, i *discordgo.InteractionCreate)
 	}
 	pulled := pullFromHat(totals, hatPulls, m.randN)
 	if len(pulled) == 0 {
-		m.respondEphemeral(s, i, "🎩 The hat is empty. Nobody has anything yet.")
+		if collection != "" {
+			m.respondEphemeral(s, i, fmt.Sprintf("🎩 The hat is empty. Nobody has anything in %s.", collection))
+		} else {
+			m.respondEphemeral(s, i, "🎩 The hat is empty. Nobody has anything yet.")
+		}
 		return
 	}
 	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
@@ -783,13 +905,20 @@ func formatThing(name string, count int64) string {
 
 // buildScoreMessage lists a user's things, truncating to fit Discord's message
 // length limit.
-func buildScoreMessage(userID string, items []database.ScoreItem) string {
+func buildScoreMessage(userID, collection string, items []database.ScoreItem) string {
 	if len(items) == 0 {
+		if collection != "" {
+			return fmt.Sprintf("<@%s> has no %s things.", userID, collection)
+		}
 		return fmt.Sprintf("<@%s> has nothing.", userID)
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "<@%s> has:\n", userID)
+	if collection != "" {
+		fmt.Fprintf(&b, "<@%s>'s %s things:\n", userID, collection)
+	} else {
+		fmt.Fprintf(&b, "<@%s> has:\n", userID)
+	}
 	// Discord's limit counts characters, not bytes.
 	length := utf8.RuneCountInString(b.String())
 	for idx, item := range items {

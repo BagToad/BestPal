@@ -1,0 +1,662 @@
+package advent
+
+import (
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"gamerpal/internal/config"
+	"gamerpal/internal/database"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type capture struct {
+	responses     []*discordgo.InteractionResponse
+	sent          []*discordgo.MessageSend
+	sentTo        []string
+	edits         []*discordgo.MessageEdit
+	deleted       []string
+	nextID        int
+	responseEdits []*discordgo.WebhookEdit
+	members       []*discordgo.Member
+}
+
+// testNow is Day 5 at noon UTC with the default 2026-12-01 start.
+var testNow = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+func newTestModule(t *testing.T, kv map[string]any) (*Module, *capture, *database.DB) {
+	t.Helper()
+	db, err := database.NewDB(filepath.Join(t.TempDir(), "test.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	base := map[string]any{
+		"gamerpals_server_id":     "guild1",
+		config.KeyAdventEnabled:   true,
+		config.KeyAdventChannelID: "advchan",
+	}
+	for k, v := range kv {
+		base[k] = v
+	}
+	c := &capture{nextID: 1000}
+	m := &Module{
+		config:    config.NewMockConfig(base),
+		store:     db,
+		session:   &discordgo.Session{},
+		now:       func() time.Time { return testNow },
+		randN:     func(int) int { return 0 },
+		randFloat: func() float64 { return 0.5 },
+		ops: discordOps{
+			Respond: func(_ *discordgo.Session, _ *discordgo.Interaction, resp *discordgo.InteractionResponse) error {
+				c.responses = append(c.responses, resp)
+				return nil
+			},
+			GetResponse: func(_ *discordgo.Session, _ *discordgo.Interaction) (*discordgo.Message, error) {
+				c.nextID++
+				return &discordgo.Message{ID: fmt.Sprint(c.nextID), ChannelID: "chan1"}, nil
+			},
+			SendMessage: func(_ *discordgo.Session, channelID string, msg *discordgo.MessageSend) (*discordgo.Message, error) {
+				c.nextID++
+				c.sent = append(c.sent, msg)
+				c.sentTo = append(c.sentTo, channelID)
+				return &discordgo.Message{ID: fmt.Sprint(c.nextID), ChannelID: channelID}, nil
+			},
+			EditMessage: func(_ *discordgo.Session, edit *discordgo.MessageEdit) error {
+				c.edits = append(c.edits, edit)
+				return nil
+			},
+			DeleteMessage: func(_ *discordgo.Session, _, messageID string) error {
+				c.deleted = append(c.deleted, messageID)
+				return nil
+			},
+			EditResponse: func(_ *discordgo.Session, _ *discordgo.Interaction, edit *discordgo.WebhookEdit) error {
+				c.responseEdits = append(c.responseEdits, edit)
+				return nil
+			},
+			GuildMembers: func(_ *discordgo.Session, _, after string, limit int) ([]*discordgo.Member, error) {
+				var page []*discordgo.Member
+				for _, mem := range c.members {
+					if mem.User.ID > after && len(page) < limit {
+						page = append(page, mem)
+					}
+				}
+				return page, nil
+			},
+		},
+	}
+	m.service = &Service{m: m}
+	return m, c, db
+}
+
+const modPerms = discordgo.PermissionBanMembers
+
+func click(customID, userID string) *discordgo.InteractionCreate {
+	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		Type: discordgo.InteractionMessageComponent, GuildID: "guild1", ChannelID: "chan1",
+		Member: &discordgo.Member{User: &discordgo.User{ID: userID}},
+		Data:   discordgo.MessageComponentInteractionData{CustomID: customID},
+	}}
+}
+
+func command(name, userID string, perms int64, opts ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.InteractionCreate {
+	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		Type: discordgo.InteractionApplicationCommand, GuildID: "guild1", ChannelID: "chan1",
+		Member: &discordgo.Member{User: &discordgo.User{ID: userID, Username: userID}, Permissions: perms},
+		Data:   discordgo.ApplicationCommandInteractionData{Name: name, Options: opts},
+	}}
+}
+
+func strOpt(name, v string) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{Name: name, Type: discordgo.ApplicationCommandOptionString, Value: v}
+}
+
+func userOpt(name, id string) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{Name: name, Type: discordgo.ApplicationCommandOptionUser, Value: id}
+}
+
+func intOpt(name string, v int) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{Name: name, Type: discordgo.ApplicationCommandOptionInteger, Value: float64(v)}
+}
+
+func boolOpt(name string, v bool) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{Name: name, Type: discordgo.ApplicationCommandOptionBoolean, Value: v}
+}
+
+func subcommand(name string, opts ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{Name: name, Type: discordgo.ApplicationCommandOptionSubCommand, Options: opts}
+}
+
+func lastResponse(t *testing.T, c *capture) *discordgo.InteractionResponse {
+	t.Helper()
+	require.NotEmpty(t, c.responses)
+	return c.responses[len(c.responses)-1]
+}
+
+func give(t *testing.T, db *database.DB, user string, items ...string) {
+	t.Helper()
+	for _, it := range items {
+		_, err := db.GiveScoreItemInCollection("guild1", user, config.AdventDefaultCollection, it, 1)
+		require.NoError(t, err)
+	}
+}
+
+func holdings(t *testing.T, db *database.DB, user string) Holdings {
+	t.Helper()
+	h, err := db.AdventUserHoldings("guild1", user, config.AdventDefaultCollection)
+	require.NoError(t, err)
+	return h
+}
+
+// Schedule
+// -----
+
+func TestSchedule(t *testing.T) {
+	m, _, _ := newTestModule(t, map[string]any{
+		config.KeyAdventStartDate:      "2026-12-01",
+		config.KeyAdventTotalDays:      3,
+		config.KeyAdventResetTimezone:  "America/Edmonton",
+		config.KeyAdventResetHour:      6,
+		config.KeyAdventPostTradeHours: 48,
+	})
+	gc := m.config.ForGuild("guild1")
+	sc := scheduleFor(gc, 0)
+	edm, err := time.LoadLocation("America/Edmonton")
+	require.NoError(t, err)
+	day1 := time.Date(2026, 12, 1, 6, 0, 0, 0, edm)
+	assert.True(t, sc.day1.Equal(day1))
+
+	cases := []struct {
+		at    time.Time
+		day   int
+		phase CalendarPhase
+		open  []int
+	}{
+		{day1.Add(-time.Second), 0, PhasePre, nil},
+		{day1, 1, PhaseActive, []int{1}},
+		{day1.Add(day + time.Hour), 2, PhaseActive, []int{1, 2}},
+		// Day 1's 48h window closes exactly at Day 3's start.
+		{day1.Add(2*day - time.Second), 2, PhaseActive, []int{1, 2}},
+		{day1.Add(2 * day), 3, PhaseActive, []int{2, 3}},
+		// Wrap-up: Day 3 keeps its grace for 24h; no new door.
+		{day1.Add(3 * day), 4, PhaseWrapUp, []int{3}},
+		{day1.Add(4 * day), 5, PhaseWrapUp, nil},
+		{day1.Add(5*day - time.Second), 5, PhaseWrapUp, nil},
+		{day1.Add(5 * day), 6, PhaseFrozen, nil},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.day, sc.day(tc.at), "day at %v", tc.at)
+		assert.Equal(t, tc.phase, sc.phase(tc.at), "phase at %v", tc.at)
+		assert.Equal(t, tc.open, sc.openDays(tc.at), "open at %v", tc.at)
+	}
+	assert.Equal(t, 3, sc.logDay(day1.Add(4*day)))
+	assert.True(t, sc.nextDoorAt(day1).Equal(day1.Add(day)))
+	assert.True(t, sc.nextDoorAt(day1.Add(2*day)).IsZero())
+
+	shifted := scheduleFor(gc, 2)
+	assert.Equal(t, 3, shifted.day(day1), "debug offset moves the calendar forward")
+}
+
+// Doors and panel
+// -----
+
+func TestDoorFlow(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+
+	// Panel isn't posted until setup.
+	m.handleAdmin(m.session, command("advent-admin", "admin", modPerms, subcommand("setup-panel")))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Manage Server")
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionManageGuild, subcommand("setup-panel")))
+	require.Len(t, c.sent, 2, "log then panel")
+	assert.Equal(t, "📜 Day 5 Activity Log", c.sent[0].Embeds[0].Title)
+	assert.Equal(t, emptyLogText, c.sent[0].Embeds[0].Description)
+	panel := c.sent[1]
+	require.Len(t, panel.Files, 1)
+	assert.Equal(t, "calendar.png", panel.Files[0].Name)
+	assert.Equal(t, openDoorID, panel.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID)
+	st, err := db.GetAdventState("guild1")
+	require.NoError(t, err)
+	logID, panelID := st.LogMessageID, st.PanelMessageID
+
+	// Yesterday's grace door first, then today's, then nothing.
+	m.HandleComponent(m.session, click(openDoorID, "alice"))
+	reveal := lastResponse(t, c).Data
+	assert.Equal(t, discordgo.MessageFlagsEphemeral, reveal.Flags)
+	assert.Contains(t, reveal.Content, "**Day 4** *(catch-up)*")
+	assert.Contains(t, reveal.Content, "You also have **Day 5** ready")
+	logEdit := c.edits[len(c.edits)-1]
+	assert.Equal(t, logID, logEdit.ID)
+	line := (*logEdit.Embeds)[0].Description
+	assert.Contains(t, line, "<@alice> opened **Day 4** *(catch-up)*: ")
+	assert.Contains(t, line, "🗑️ *Empty Gift Card*")
+	assert.NotNil(t, logEdit.AllowedMentions)
+
+	m.HandleComponent(m.session, click(openDoorID, "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "**Day 5**!")
+	m.HandleComponent(m.session, click(openDoorID, "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "You've opened every door available")
+
+	h := holdings(t, db, "alice")
+	assert.EqualValues(t, 8, h[itemKey("Candy Cane")])
+	assert.EqualValues(t, 2, h[itemKey("Empty Gift Card")])
+	u, err := db.GetAdventUser("guild1", "alice")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, u.DoorsOpened)
+
+	// Panel image re-renders only after the throttle.
+	editsBefore := len(c.edits)
+	now := testNow.Add(imageThrottle)
+	m.now = func() time.Time { return now }
+	require.NoError(t, m.tick())
+	require.Greater(t, len(c.edits), editsBefore)
+	assert.Equal(t, panelID, c.edits[len(c.edits)-1].ID)
+	assert.Len(t, c.edits[len(c.edits)-1].Files, 1)
+
+	// Rollover: new log, panel reposted beneath it.
+	sentBefore := len(c.sent)
+	now = time.Date(2026, 12, 6, 0, 0, 1, 0, time.UTC)
+	require.NoError(t, m.tick())
+	require.Len(t, c.sent, sentBefore+2)
+	assert.Equal(t, "📜 Day 6 Activity Log", c.sent[sentBefore].Embeds[0].Title)
+	assert.Contains(t, c.deleted, panelID)
+
+	// Mystery bonus door: queued for the next click.
+	rolls := []float64{0.5, 0.5, 0.5, 0.5, 0.95}
+	m.randFloat = func() float64 { v := rolls[0]; rolls = rolls[1:]; return v }
+	m.HandleComponent(m.session, click(openDoorID, "bob"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Free Bonus Door")
+	m.randFloat = func() float64 { return 0.5 }
+	m.HandleComponent(m.session, click(openDoorID, "bob"))
+	m.HandleComponent(m.session, click(openDoorID, "bob"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "You opened a **Bonus Door**")
+	entries, err := db.AdventLogEntries("guild1", 6)
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	assert.Contains(t, entries[0].Text, "🎁 **Bonus Door!**")
+	assert.Contains(t, entries[2].Text, "opened a **Bonus Door**")
+}
+
+func TestDoorGates(t *testing.T) {
+	m, c, _ := newTestModule(t, map[string]any{config.KeyAdventEnabled: false})
+	m.HandleComponent(m.session, click(openDoorID, "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "paused")
+
+	m, c, _ = newTestModule(t, map[string]any{config.KeyAdventStartDate: "2026-12-10"})
+	m.HandleComponent(m.session, click(openDoorID, "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Day 1 opens <t:")
+
+	m, c, _ = newTestModule(t, map[string]any{config.KeyAdventTotalDays: 2, config.KeyAdventPostTradeHours: 0})
+	m.HandleComponent(m.session, click(openDoorID, "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "concluded")
+}
+
+func TestLogSpillsIntoParts(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("setup-panel")))
+	st, err := db.GetAdventState("guild1")
+	require.NoError(t, err)
+	firstPanel := st.PanelMessageID
+
+	for k := range 40 {
+		m.HandleComponent(m.session, click(openDoorID, fmt.Sprintf("user%02d", k)))
+	}
+	st, err = db.GetAdventState("guild1")
+	require.NoError(t, err)
+	assert.Greater(t, st.LogPart, 1)
+	var titles []string
+	for _, s := range c.sent {
+		if len(s.Embeds) > 0 && strings.HasPrefix(s.Embeds[0].Title, "📜") {
+			titles = append(titles, s.Embeds[0].Title)
+		}
+	}
+	assert.Contains(t, titles, "📜 Day 5 Activity Log (Part 2)")
+	assert.Contains(t, c.deleted, firstPanel, "panel moves below the continuation")
+	for _, e := range c.edits {
+		if e.Embeds != nil && len(*e.Embeds) > 0 {
+			assert.LessOrEqual(t, len([]rune((*e.Embeds)[0].Description)), logCharLimit)
+		}
+	}
+	entries, err := db.AdventLogEntries("guild1", 5)
+	require.NoError(t, err)
+	for _, e := range entries {
+		assert.NotZero(t, e.Part, "every line was flushed")
+	}
+}
+
+func TestFreezeRemovesButtonAndExpiresTrades(t *testing.T) {
+	m, c, db := newTestModule(t, map[string]any{config.KeyAdventTotalDays: 5, config.KeyAdventPostTradeHours: 12})
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("setup-panel")))
+	give(t, db, "alice", "Candy Cane")
+	give(t, db, "bob", "Eggnog")
+	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")))
+
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	require.NoError(t, m.tick())
+	last := c.edits[len(c.edits)-1]
+	assert.Empty(t, *last.Components, "frozen panel has no Open Door button")
+	trades, err := db.ExpireAdventTrades(now)
+	require.NoError(t, err)
+	assert.Empty(t, trades, "pending trade already expired at freeze")
+	var sawExpired bool
+	for _, e := range c.edits {
+		if e.Embeds != nil && len(*e.Embeds) > 0 && (*e.Embeds)[0].Title == "⌛ Trade Expired" {
+			sawExpired = true
+		}
+	}
+	assert.True(t, sawExpired)
+}
+
+// Trades
+// -----
+
+func TestTradeValidation(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	give(t, db, "alice", "Candy Cane", "Wet Mitten")
+	give(t, db, "bob", "Eggnog")
+	bot := command("trade", "alice", 0, userOpt("user", "botty"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog"))
+	bot.ApplicationCommandData()
+	data := bot.Data.(discordgo.ApplicationCommandInteractionData)
+	data.Resolved = &discordgo.ApplicationCommandInteractionDataResolved{Users: map[string]*discordgo.User{"botty": {ID: "botty", Bot: true}}}
+	bot.Data = data
+
+	cases := []struct {
+		i    *discordgo.InteractionCreate
+		want string
+	}{
+		{command("trade", "alice", 0, userOpt("user", "alice"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")), "yourself"},
+		{bot, "Bots"},
+		{command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Wet Mitten"), strOpt("want1", "Eggnog")), "soulbound"},
+		{command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Golden Toenail"), strOpt("want1", "Eggnog")), "isn't an Advent"},
+		{command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("give2", "Candy Cane"), strOpt("want1", "Eggnog")), "2× Candy Cane (has 1)"},
+		{command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Glass Bauble")), "<@bob> doesn't have: Glass Bauble"},
+	}
+	for _, tc := range cases {
+		m.handleTrade(m.session, tc.i)
+		r := lastResponse(t, c)
+		assert.Equal(t, discordgo.MessageFlagsEphemeral, r.Data.Flags)
+		assert.Contains(t, r.Data.Content, tc.want)
+	}
+}
+
+func TestTradeAcceptAndConfirm(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	give(t, db, "alice", "Candy Cane", "Candy Cane", "Eggnog")
+	give(t, db, "bob", "Chocolate Orange", "Peppermint Bark", "Ribbon Candy", "13-Inch CRT Television")
+	give(t, db, "bob", "Candy Cane") // bob has a full Holiday Candies set
+
+	// 2-for-1 that breaks bob's set if he gives Ribbon Candy.
+	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"),
+		strOpt("give1", "candy cane"), strOpt("give2", "Eggnog"), strOpt("want1", "Ribbon Candy")))
+	card := lastResponse(t, c)
+	assert.Equal(t, discordgo.InteractionResponseChannelMessageWithSource, card.Type)
+	assert.Zero(t, card.Data.Flags, "the card is public")
+	assert.Equal(t, []string{"bob"}, card.Data.AllowedMentions.Users)
+	assert.Contains(t, card.Data.Embeds[0].Description, "break <@bob>'s **Holiday Candies** set (-1 pt)")
+	accept := card.Data.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
+	assert.Equal(t, tradeAcceptPfx+"1", accept)
+
+	// Only bob can accept; alice can only cancel.
+	m.HandleComponent(m.session, click(accept, "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Only the person this trade was offered to")
+
+	m.HandleComponent(m.session, click(accept, "bob"))
+	prompt := lastResponse(t, c).Data
+	assert.Contains(t, prompt.Content, "break your **Holiday Candies**")
+	confirm := prompt.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
+	assert.Equal(t, tradeConfirmPfx+"1", confirm)
+	assert.EqualValues(t, 1, holdings(t, db, "bob")[itemKey("Ribbon Candy")], "nothing moved yet")
+
+	m.HandleComponent(m.session, click(confirm, "bob"))
+	r := lastResponse(t, c)
+	assert.Equal(t, discordgo.InteractionResponseUpdateMessage, r.Type)
+	assert.Contains(t, r.Data.Content, "Trade complete")
+	cardEdit := c.edits[len(c.edits)-1]
+	assert.Equal(t, "✅ Trade Accepted", (*cardEdit.Embeds)[0].Title)
+	assert.Contains(t, (*cardEdit.Embeds)[0].Description, "<@bob> broke **Holiday Candies**")
+	assert.Empty(t, *cardEdit.Components)
+
+	assert.EqualValues(t, 1, holdings(t, db, "alice")[itemKey("Candy Cane")])
+	assert.EqualValues(t, 1, holdings(t, db, "alice")[itemKey("Ribbon Candy")])
+	assert.EqualValues(t, 2, holdings(t, db, "bob")[itemKey("Candy Cane")])
+	assert.EqualValues(t, 1, holdings(t, db, "bob")[itemKey("Eggnog")])
+
+	// Clicking again reports it's resolved.
+	m.HandleComponent(m.session, click(confirm, "bob"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "already accepted")
+}
+
+func TestTradeOneClickAndDoubleSpend(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	give(t, db, "alice", "Candy Cane")
+	give(t, db, "bob", "Eggnog")
+	give(t, db, "carol", "Snickerdoodle")
+	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")))
+	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "carol"), strOpt("give1", "Candy Cane"), strOpt("want1", "Snickerdoodle")))
+
+	m.HandleComponent(m.session, click(tradeAcceptPfx+"1", "bob"))
+	r := lastResponse(t, c)
+	assert.Equal(t, discordgo.InteractionResponseUpdateMessage, r.Type, "no break, so one click")
+	assert.Equal(t, "✅ Trade Accepted", r.Data.Embeds[0].Title)
+
+	m.HandleComponent(m.session, click(tradeAcceptPfx+"2", "carol"))
+	r = lastResponse(t, c)
+	assert.Equal(t, "⚠️ Trade Failed - items no longer available", r.Data.Embeds[0].Title)
+	assert.EqualValues(t, 1, holdings(t, db, "carol")[itemKey("Snickerdoodle")])
+}
+
+func TestTradeDeclineCancelExpire(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	give(t, db, "alice", "Candy Cane")
+	give(t, db, "bob", "Eggnog")
+	offer := func() {
+		m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")))
+	}
+	offer()
+	offer()
+	offer()
+
+	m.HandleComponent(m.session, click(tradeDeclinePfx+"1", "alice"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Only the person this trade was offered to")
+	m.HandleComponent(m.session, click(tradeDeclinePfx+"1", "bob"))
+	assert.Equal(t, "❌ Trade Declined", lastResponse(t, c).Data.Embeds[0].Title)
+
+	m.HandleComponent(m.session, click(tradeCancelPfx+"2", "bob"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Only the person who proposed")
+	m.HandleComponent(m.session, click(tradeCancelPfx+"2", "alice"))
+	assert.Equal(t, "🚫 Trade Cancelled", lastResponse(t, c).Data.Embeds[0].Title)
+
+	tr, _, err := db.GetAdventTrade(3)
+	require.NoError(t, err)
+	assert.True(t, tr.ExpiresAt.Equal(testNow.Add(tradeTTL)))
+	now := testNow.Add(tradeTTL)
+	m.now = func() time.Time { return now }
+	m.HandleComponent(m.session, click(tradeAcceptPfx+"3", "bob"))
+	assert.Equal(t, "⌛ Trade Expired", lastResponse(t, c).Data.Embeds[0].Title)
+}
+
+func TestTradeAutocomplete(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	give(t, db, "alice", "Candy Cane", "Wet Mitten")
+	give(t, db, "bob", "Eggnog")
+	i := command("trade", "alice", 0, userOpt("user", "bob"), &discordgo.ApplicationCommandInteractionDataOption{
+		Name: "want1", Type: discordgo.ApplicationCommandOptionString, Value: "", Focused: true,
+	})
+	i.Type = discordgo.InteractionApplicationCommandAutocomplete
+	m.HandleAutocomplete(m.session, i)
+	choices := lastResponse(t, c).Data.Choices
+	require.Len(t, choices, 1)
+	assert.Equal(t, "Eggnog", choices[0].Name)
+
+	i = command("trade", "alice", 0, userOpt("user", "bob"), &discordgo.ApplicationCommandInteractionDataOption{
+		Name: "give1", Type: discordgo.ApplicationCommandOptionString, Value: "", Focused: true,
+	})
+	m.HandleAutocomplete(m.session, i)
+	choices = lastResponse(t, c).Data.Choices
+	require.Len(t, choices, 1, "duds are never offered")
+	assert.Equal(t, "Candy Cane", choices[0].Name)
+}
+
+// Admin & player commands
+// -----
+
+func TestGrantAndBonusDrop(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	m.handleAdmin(m.session, command("advent-admin", "mod", modPerms, subcommand("grant-door", userOpt("user", "alice"), intOpt("count", 2))))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Gave <@alice> 2 bonus doors")
+	m.handleAdmin(m.session, command("advent-admin", "mod", modPerms, subcommand("grant-door")))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "exactly one")
+
+	c.members = []*discordgo.Member{
+		{User: &discordgo.User{ID: "u1"}, Roles: []string{"r"}},
+		{User: &discordgo.User{ID: "u2"}, Roles: []string{"x"}},
+		{User: &discordgo.User{ID: "u3", Bot: true}, Roles: []string{"r"}},
+	}
+	m.handleAdmin(m.session, command("advent-admin", "mod", modPerms, subcommand("grant-door",
+		&discordgo.ApplicationCommandInteractionDataOption{Name: "role", Type: discordgo.ApplicationCommandOptionRole, Value: "r"})))
+	assert.Contains(t, *c.responseEdits[len(c.responseEdits)-1].Content, "Gave 1 member 1 bonus door each")
+	u, err := db.GetAdventUser("guild1", "u1")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, u.BonusDoorsAvailable)
+
+	m.handleAdmin(m.session, command("advent-admin", "mod", modPerms, subcommand("drop-bonus", strOpt("label", "Trivia Night"),
+		&discordgo.ApplicationCommandInteractionDataOption{Name: "role", Type: discordgo.ApplicationCommandOptionRole, Value: "r"})))
+	drop := c.sent[len(c.sent)-1]
+	assert.Equal(t, "🎁 Trivia Night", drop.Embeds[0].Title)
+	cid := drop.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
+	assert.Equal(t, bonusClaimPfx+"1", cid)
+
+	m.HandleComponent(m.session, click(cid, "u2"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "only for members with")
+	ci := click(cid, "u1")
+	ci.Member.Roles = []string{"r"}
+	m.HandleComponent(m.session, ci)
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Bonus door added! Head to <#advchan>")
+	m.HandleComponent(m.session, ci)
+	assert.Contains(t, lastResponse(t, c).Data.Content, "already claimed")
+	u, err = db.GetAdventUser("guild1", "u1")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, u.BonusDoorsAvailable)
+
+	// The sweep removes the button once it expires.
+	now := testNow.Add(time.Hour)
+	m.now = func() time.Time { return now }
+	require.NoError(t, m.tick())
+	last := c.edits[len(c.edits)-1]
+	assert.Empty(t, *last.Components)
+}
+
+func TestAdjustItemAndCollection(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	give(t, db, "alice", "Candy Cane", "Chocolate Orange", "Peppermint Bark")
+	m.handleAdmin(m.session, command("advent-admin", "mod", modPerms, subcommand("adjust-item",
+		strOpt("action", "add"), userOpt("user", "alice"), strOpt("item", "ribbon candy"), intOpt("count", 2))))
+	msg := lastResponse(t, c).Data.Content
+	assert.Contains(t, msg, "now has 2× Ribbon Candy")
+	assert.Contains(t, msg, "🎉 Completed **Holiday Candies** (+1 pt)")
+
+	m.handleAdmin(m.session, command("advent-admin", "mod", modPerms, subcommand("adjust-item",
+		strOpt("action", "remove"), userOpt("user", "alice"), strOpt("item", "Eggnog"))))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "only has 0× Eggnog")
+
+	m.handleAdmin(m.session, command("advent-admin", "alice", 0, subcommand("adjust-item",
+		strOpt("action", "add"), userOpt("user", "alice"), strOpt("item", "Eggnog"))))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Ban Members")
+
+	give(t, db, "alice", "Wet Mitten")
+	give(t, db, "bob", "Wet Mitten", "Wet Mitten")
+	m.handleCollection(m.session, command("advent", "alice", 0))
+	e := lastResponse(t, c).Data.Embeds[0]
+	assert.Contains(t, e.Description, "**Points:** 1 · **Rank:** #1 · **Completed Sets:** 1")
+	assert.Contains(t, e.Description, "Queued Bonus Doors")
+	assert.Contains(t, e.Fields[0].Value, "✅ 1x **Holiday Candies**")
+	assert.Contains(t, e.Fields[0].Value, "~~Eggnog~~")
+	assert.Equal(t, "🗑️ Soulbound Duds (1)", e.Fields[3].Name)
+	for _, f := range e.Fields {
+		assert.LessOrEqual(t, len([]rune(f.Value)), maxFieldLen)
+	}
+
+	m.handleCollection(m.session, command("advent", "bob", 0, userOpt("user", "alice")))
+	assert.NotContains(t, lastResponse(t, c).Data.Embeds[0].Description, "Queued Bonus Doors", "only self or mods see bonus doors")
+
+	m.handleLeaderboard(m.session, command("advent-leaderboard", "bob", 0))
+	lb := lastResponse(t, c).Data.Embeds[0]
+	assert.Contains(t, lb.Description, "1\\. <@alice> — 1 pt")
+	assert.Contains(t, lb.Description, "Top Dud Collector:** <@bob> (2 duds)")
+	assert.Contains(t, lb.Footer.Text, "Server Totals:")
+}
+
+func TestLeaderboardTiesAndCallerRank(t *testing.T) {
+	all := []standing{}
+	for k := range 12 {
+		all = append(all, standing{UserID: fmt.Sprintf("u%02d", k), Score: Score{Points: int64(20 - k)}, Rank: k + 1})
+	}
+	all[1].Rank = 1
+	e := leaderboardEmbed(all, "u11", serverTotals{Doors: 1234})
+	assert.Contains(t, e.Description, "1\\. <@u00>")
+	assert.Contains(t, e.Description, "1\\. <@u01>")
+	assert.Contains(t, e.Description, "…\n12\\. <@u11> — 9 pts")
+	assert.Contains(t, e.Footer.Text, "1,234 Doors Opened")
+}
+
+func TestDebugAdvanceAndReset(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	m.handleAdmin(m.session, command("advent-admin", "mod", modPerms, subcommand("debug-advance-day")))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Administrator")
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("debug-advance-day", intOpt("days", 2))))
+	assert.Contains(t, *c.responseEdits[len(c.responseEdits)-1].Content, "day 7 of 25")
+
+	give(t, db, "alice", "Candy Cane")
+	_, err := db.GiveScoreItem("guild1", "alice", "Rock", 1)
+	require.NoError(t, err)
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("debug-reset", boolOpt("confirm", false))))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Nothing wiped")
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("debug-reset", boolOpt("confirm", true))))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Wiped")
+	assert.Empty(t, holdings(t, db, "alice"))
+	general, err := db.GetScoreItems("guild1", "alice")
+	require.NoError(t, err)
+	assert.Len(t, general, 1, "general things survive a reset")
+	st, err := db.GetAdventState("guild1")
+	require.NoError(t, err)
+	assert.Zero(t, st.DayOffset)
+}
+
+func TestMemberRemoveCancelsTrades(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	give(t, db, "alice", "Candy Cane")
+	give(t, db, "bob", "Eggnog")
+	m.handleTrade(m.session, command("trade", "alice", 0, userOpt("user", "bob"), strOpt("give1", "Candy Cane"), strOpt("want1", "Eggnog")))
+	m.OnGuildMemberRemove(m.session, &discordgo.GuildMemberRemove{Member: &discordgo.Member{GuildID: "guild1", User: &discordgo.User{ID: "bob"}}})
+	e := (*c.edits[len(c.edits)-1].Embeds)[0]
+	assert.Equal(t, "🚫 Trade Cancelled", e.Title)
+	assert.Contains(t, e.Description, "<@bob> left the server.")
+}
+
+func TestExportCSV(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	give(t, db, "alice", "Candy Cane", "Chocolate Orange", "Peppermint Bark", "Ribbon Candy", "Wet Mitten")
+	give(t, db, "dave", "Eggnog")
+	require.NoError(t, db.GrantAdventBonusDoors("guild1", []string{"carol"}, 1, testNow))
+	c.members = []*discordgo.Member{{User: &discordgo.User{ID: "alice", Username: "alice", GlobalName: "=Alice"}}}
+
+	m.handleExport(m.session, command("advent-export", "mod", 0))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "Ban Members")
+	m.handleExport(m.session, command("advent-export", "mod", modPerms))
+	edit := c.responseEdits[len(c.responseEdits)-1]
+	require.Len(t, edit.Files, 1)
+	assert.True(t, strings.HasPrefix(edit.Files[0].Name, "advent-export-"))
+	body, err := io.ReadAll(edit.Files[0].Reader)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	require.Len(t, lines, 4)
+	assert.True(t, strings.HasPrefix(lines[0], "rank,user_id,username,display_name,in_server,points,total_completed_sets,small_sets_completed,large_sets_completed,high_value_sets_completed,total_duds,doors_opened,bonus_doors_opened,bonus_doors_unused,trades_completed,Holiday Candies,"))
+	assert.True(t, strings.HasSuffix(lines[0], ",first_seen_utc"))
+	assert.True(t, strings.HasPrefix(lines[1], "1,alice,alice,'=Alice,yes,1,1,1,0,0,1,0,0,0,0,1,"))
+	assert.Contains(t, lines[3], "carol")
+	assert.Contains(t, lines[3], ",no,0,")
+}

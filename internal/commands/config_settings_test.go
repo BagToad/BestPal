@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"gamerpal/internal/commands/modules/advent"
 	"testing"
 
 	"gamerpal/internal/commands/modules/agentadapter"
@@ -38,6 +39,7 @@ func realProviderHandler() *ModuleHandler {
 			"eventfeed":    &eventfeed.Module{},
 			"slidepuzzle":  &slidepuzzle.Module{},
 			"squads":       &squads.Module{},
+			"advent":       &advent.Module{},
 		},
 	}
 }
@@ -122,6 +124,15 @@ func TestCollectConfigSettingsCoversAllKeys(t *testing.T) {
 		config.KeySquadsPlatformMobileRoleID,
 		config.KeySquadsFeedbackChannelID,
 		config.KeySquadsThreadChannelID,
+		config.KeyAdventEnabled,
+		config.KeyAdventChannelID,
+		config.KeyAdventStartDate,
+		config.KeyAdventTotalDays,
+		config.KeyAdventResetTimezone,
+		config.KeyAdventResetHour,
+		config.KeyAdventItemsPerDoor,
+		config.KeyAdventPostTradeHours,
+		config.KeyAdventCollectionName,
 	}
 
 	require.Len(t, reg.All(), len(expected), "registry size should equal the number of declared keys (no dupes, none missing)")

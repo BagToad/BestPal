@@ -213,13 +213,23 @@ func (db *DB) initTables() error {
 		count      INTEGER NOT NULL,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-		UNIQUE (guild_id, user_id, name_key)
+		collection     TEXT NOT NULL DEFAULT '',
+		collection_key TEXT NOT NULL DEFAULT '',
+		UNIQUE (guild_id, user_id, collection_key, name_key)
 	);
 	`
 
 	_, err := db.conn.Exec(query)
 	if err != nil {
 		return err
+	}
+
+	if err := db.migrateScoreItems(); err != nil {
+		return err
+	}
+
+	if _, err := db.conn.Exec(adventSchema); err != nil {
+		return fmt.Errorf("failed to create advent tables: %w", err)
 	}
 
 	if _, err := db.conn.Exec(trickOrTreatSchema); err != nil {

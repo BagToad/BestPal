@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"gamerpal/internal/commands/modules/advent"
 	"math/rand/v2"
 	"os"
 	"os/signal"
@@ -135,6 +136,10 @@ func New(cfg *config.Config) (*Bot, error) {
 
 	// score module - purges what members hold when they leave.
 	if mod, ok := handler.GetModule("score").(*score.Module); ok {
+		session.AddHandler(mod.OnGuildMemberRemove)
+	}
+	// advent module - cancels a departing member's pending trades.
+	if mod, ok := handler.GetModule("advent").(*advent.Module); ok {
 		session.AddHandler(mod.OnGuildMemberRemove)
 	}
 	// squads module - chat activity keeps squads alive; departures and

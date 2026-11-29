@@ -24,6 +24,7 @@ Each module encapsulates:
 | **lfg** | `/lfg`, `/lfg-admin` | Advanced | Modals, component interactions |
 | **trickortreat** | `/bucket`, `/candy-leaderboard`, `/spawn-bowl`, `/reset-bowl`, `/candy`, `/candy-export`, `/debug-empty-bowl` | Advanced | Halloween candy bowls: scheduled spawns, buttons, 20 trick outcomes |
 | **slidepuzzle** | `/slidepuzzle-setup` | Advanced | Community-voted sliding tile puzzle: one vote per member per round, top move made when the round ends (ties are random), image pool + reset in `/config` → Slide Puzzle |
+| **advent** | `/advent`, `/advent-leaderboard`, `/trade`, `/advent-admin`, `/advent-export` | Advanced | Holiday advent calendar: daily doors with a 48h grace window on a sticky rendered panel, daily activity log, set collecting in the `score` collection, public trades, bonus doors, settings in `/config` → Advent Calendar |
 | **msgsearch** | `/search` | Medium | Moderator export of Discord guild message search to CSV, with page ranges |
 
 ## Module Pattern

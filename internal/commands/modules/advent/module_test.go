@@ -737,8 +737,9 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	assert.Contains(t, e.Fields[0].Value, "🤎 Cozy Hot Drinks · need **4** more", "pieces outside advent_pieces don't count")
 	assert.Contains(t, e.Fields[0].Value, "💜✨ Grandma's Vintage Heirlooms")
 	assert.NotContains(t, e.Fields[0].Value, "Candy Cane", "missing pieces aren't named")
-	assert.Contains(t, e.Fields[1].Value, "❤️🩷🤎🧡 1 pt per set")
-	assert.Contains(t, e.Fields[1].Value, "💜🖤🤍✨ 4 pts per set")
+	assert.Contains(t, e.Fields[1].Value, "❤️🩷🤎🧡 4 pieces · 1 pt per set")
+	assert.Contains(t, e.Fields[1].Value, "💚🩵💙💛 5 pieces · 2 pts per set")
+	assert.Contains(t, e.Fields[1].Value, "💜🖤🤍✨ 3 pieces · 4 pts per set")
 	assert.Contains(t, e.Fields[1].Value, "different")
 	for _, f := range e.Fields {
 		assert.LessOrEqual(t, len([]rune(f.Value)), maxFieldLen)

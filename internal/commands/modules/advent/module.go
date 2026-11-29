@@ -634,16 +634,18 @@ func legendText() string {
 	var b strings.Builder
 	for _, tier := range []Tier{TierSmall, TierLarge, TierHighValue} {
 		var colors []string
+		pieces := 0
 		for _, s := range sets {
 			if s.Tier == tier {
 				colors = append(colors, s.Color)
+				pieces = len(s.Items) // every set in a tier has the same size
 			}
 		}
 		mark := ""
 		if tier == TierHighValue {
 			mark = highValueMark
 		}
-		fmt.Fprintf(&b, "%s%s %s per set\n", strings.Join(colors, ""), mark, pluralPts(tier.Points()))
+		fmt.Fprintf(&b, "%s%s %d pieces · %s per set\n", strings.Join(colors, ""), mark, pieces, pluralPts(tier.Points()))
 	}
 	b.WriteString("A set needs one of each **different** piece in its colour; duplicates don't count.\n")
 	b.WriteString(dudIcon + " Duds are soulbound trinkets: no points, no trades.")

@@ -63,29 +63,71 @@ func TestScoreItems_MigratesLegacyTable(t *testing.T) {
 	require.Equal(t, []string{adventColl}, colls)
 }
 
+const testDud = "Pocket Lint"
+
+func init() { RegisterAdventDuds(testDud) }
+
 func TestScoreItems_CollectionsAreSeparate(t *testing.T) {
 	db := newAdventDB(t)
-	giveApplied(t, db, "g", "u", "Star", 1)
-	_, err := db.GiveScoreItemInCollection("g", "u", adventColl, "Star", 5)
+	giveApplied(t, db, "g", "u", testDud, 1)
+	_, err := db.GiveScoreItemInCollection("g", "u", adventColl, testDud, 5)
 	require.NoError(t, err)
 
-	_, entries, err := db.GetScoreLeaderboard("g", "Star", 10)
+	_, entries, err := db.GetScoreLeaderboard("g", testDud, 10)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), entries[0].Count)
-	_, entries, err = db.GetScoreLeaderboardInCollection("g", adventColl, "Star", 10)
+	_, entries, err = db.GetScoreLeaderboardInCollection("g", adventColl, testDud, 10)
 	require.NoError(t, err)
 	require.Equal(t, int64(5), entries[0].Count)
 
-	people, err := db.WipeScoreItem("g", "Star")
+	people, err := db.WipeScoreItem("g", testDud)
 	require.NoError(t, err)
 	require.Equal(t, 1, people)
 	h, err := db.AdventUserHoldings("g", "u", adventColl)
 	require.NoError(t, err)
-	require.Equal(t, int64(5), h["star"])
+	require.Equal(t, int64(5), h["pocket lint"])
 
 	require.NoError(t, db.PurgeScoreMember("g", "u"))
 	h, err = db.AdventUserHoldings("g", "u", adventColl)
 	require.NoError(t, err)
+	require.Empty(t, h)
+}
+
+func TestAdvent_PiecesAndDudsAreStoredApart(t *testing.T) {
+	db := newAdventDB(t)
+	_, err := db.OpenAdventDoor(openReq([]int{1}, false, "Star", testDud))
+	require.NoError(t, err)
+	r, err := db.GiveAdventItem("g", "u", adventColl, "Bell", 2)
+	require.NoError(t, err)
+	require.Equal(t, GiveApplied, r)
+	_, err = db.GiveScoreItemInCollection("g", "u", adventColl, "Star", 3)
+	require.NoError(t, err)
+
+	things, err := db.GetScoreItemsInCollection("g", "u", adventColl)
+	require.NoError(t, err)
+	require.Equal(t, []ScoreItem{{Name: testDud, Count: 1}, {Name: "Star", Count: 3}}, things)
+	h, err := db.AdventUserHoldings("g", "u", adventColl)
+	require.NoError(t, err)
+	require.Equal(t, AdventHoldings{"star": 1, "bell": 2, "pocket lint": 1}, h, "non-dud things don't count")
+	all, err := db.AdventCollectionHoldings("g", adventColl)
+	require.NoError(t, err)
+	require.Equal(t, map[string]AdventHoldings{"u": h}, all)
+
+	res, held, err := db.TakeAdventItem("g", "u", adventColl, "bell", 3)
+	require.NoError(t, err)
+	require.Equal(t, TakeInsufficient, res)
+	require.Equal(t, int64(2), held)
+	res, _, err = db.TakeAdventItem("g", "u", adventColl, "bell", 2)
+	require.NoError(t, err)
+	require.Equal(t, TakeApplied, res)
+	res, _, err = db.TakeAdventItem("g", "u", adventColl, testDud, 1)
+	require.NoError(t, err)
+	require.Equal(t, TakeApplied, res)
+	h, _ = db.AdventUserHoldings("g", "u", adventColl)
+	require.Equal(t, AdventHoldings{"star": 1}, h)
+
+	require.NoError(t, db.ResetAdvent("g", adventColl))
+	h, _ = db.AdventUserHoldings("g", "u", adventColl)
 	require.Empty(t, h)
 }
 
@@ -176,9 +218,9 @@ func newTrade(t *testing.T, db *DB, give, want []AdventTradeItem, expires time.T
 
 func TestAdvent_TradeAccept(t *testing.T) {
 	db := newAdventDB(t)
-	_, err := db.GiveScoreItemInCollection("g", "a", adventColl, "Star", 2)
+	_, err := db.GiveAdventItem("g", "a", adventColl, "Star", 2)
 	require.NoError(t, err)
-	_, err = db.GiveScoreItemInCollection("g", "b", adventColl, "Bell", 1)
+	_, err = db.GiveAdventItem("g", "b", adventColl, "Bell", 1)
 	require.NoError(t, err)
 
 	id := newTrade(t, db, []AdventTradeItem{{"Star", 2}}, []AdventTradeItem{{"bell", 1}}, adventNow.Add(time.Hour))
@@ -210,9 +252,9 @@ func TestAdvent_TradeAccept(t *testing.T) {
 
 func TestAdvent_TradeGuardRefusesWithoutChanges(t *testing.T) {
 	db := newAdventDB(t)
-	_, err := db.GiveScoreItemInCollection("g", "a", adventColl, "Star", 1)
+	_, err := db.GiveAdventItem("g", "a", adventColl, "Star", 1)
 	require.NoError(t, err)
-	_, err = db.GiveScoreItemInCollection("g", "b", adventColl, "Bell", 1)
+	_, err = db.GiveAdventItem("g", "b", adventColl, "Bell", 1)
 	require.NoError(t, err)
 	id := newTrade(t, db, []AdventTradeItem{{"Star", 1}}, []AdventTradeItem{{"Bell", 1}}, adventNow.Add(time.Hour))
 
@@ -232,7 +274,7 @@ func TestAdvent_TradeGuardRefusesWithoutChanges(t *testing.T) {
 
 func TestAdvent_TradeFailsAndExpires(t *testing.T) {
 	db := newAdventDB(t)
-	_, err := db.GiveScoreItemInCollection("g", "a", adventColl, "Star", 1)
+	_, err := db.GiveAdventItem("g", "a", adventColl, "Star", 1)
 	require.NoError(t, err)
 
 	short := newTrade(t, db, []AdventTradeItem{{"Star", 2}}, nil, adventNow.Add(time.Hour))

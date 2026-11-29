@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
-// Advent calendar persistence. Items themselves live in score_items under the
-// event's collection; these tables hold the event's own state. Times are unix
-// seconds.
+// Advent calendar persistence. Set pieces live in advent_pieces; soulbound
+// duds live in score_items under the event's collection so they show up in
+// /things. The other tables hold the event's own state. Times are unix seconds.
 
 const adventSchema = `
 CREATE TABLE IF NOT EXISTS advent_state (
@@ -38,6 +39,15 @@ CREATE TABLE IF NOT EXISTS advent_users (
 	trades_completed      INTEGER NOT NULL DEFAULT 0,
 	first_seen_at         INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (guild_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS advent_pieces (
+	guild_id TEXT NOT NULL,
+	user_id  TEXT NOT NULL,
+	name_key TEXT NOT NULL,
+	name     TEXT NOT NULL,
+	count    INTEGER NOT NULL,
+	PRIMARY KEY (guild_id, user_id, name_key)
 );
 
 CREATE TABLE IF NOT EXISTS advent_door_claims (
@@ -257,53 +267,189 @@ func (db *DB) GrantAdventBonusDoors(guildID string, userIDs []string, count int6
 // AdventHoldings maps an item's lowercase name key to how many are held.
 type AdventHoldings map[string]int64
 
-func adventHoldings(q queryer, guildID, userID, collection string) (AdventHoldings, error) {
-	rows, err := q.Query(
-		`SELECT name_key, count FROM score_items WHERE guild_id = ? AND user_id = ? AND collection_key = ?`,
-		guildID, userID, ScoreCollectionKey(collection))
-	if err != nil {
-		return nil, fmt.Errorf("failed to load holdings: %w", err)
+var adventDudKeys = map[string]bool{}
+
+// RegisterAdventDuds declares the soulbound dud names. Only these are read
+// back from the event's score_items collection; everything else in holdings
+// comes from advent_pieces. Call it at init, before any holdings are read.
+func RegisterAdventDuds(names ...string) {
+	for _, n := range names {
+		adventDudKeys[scoreItemKey(n)] = true
 	}
-	defer func() { _ = rows.Close() }()
-	h := AdventHoldings{}
-	for rows.Next() {
-		var key string
-		var n int64
-		if err := rows.Scan(&key, &n); err != nil {
-			return nil, fmt.Errorf("failed to scan holdings: %w", err)
-		}
-		h[key] = n
-	}
-	return h, rows.Err()
 }
 
-// AdventUserHoldings returns what a user holds in a collection.
+// IsAdventDud reports whether a name is a registered dud.
+func IsAdventDud(name string) bool { return adventDudKeys[scoreItemKey(name)] }
+
+// adventHoldingRows loads (user, key, count) rows for set pieces and
+// registered duds. userID "" loads every user in the guild.
+func adventHoldingRows(q queryer, guildID, userID, collection string, each func(user, key string, n int64)) error {
+	queries := []struct {
+		sql  string
+		args []any
+		duds bool
+	}{
+		{`SELECT user_id, name_key, count FROM advent_pieces WHERE guild_id = ?`, []any{guildID}, false},
+		{`SELECT user_id, name_key, count FROM score_items WHERE guild_id = ? AND collection_key = ?`, []any{guildID, ScoreCollectionKey(collection)}, true},
+	}
+	for _, qq := range queries {
+		sqlText, args := qq.sql, qq.args
+		if userID != "" {
+			sqlText += ` AND user_id = ?`
+			args = append(args, userID)
+		}
+		rows, err := q.Query(sqlText, args...)
+		if err != nil {
+			return fmt.Errorf("failed to load holdings: %w", err)
+		}
+		for rows.Next() {
+			var user, key string
+			var n int64
+			if err := rows.Scan(&user, &key, &n); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("failed to scan holdings: %w", err)
+			}
+			if qq.duds && !adventDudKeys[key] {
+				continue
+			}
+			each(user, key, n)
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return fmt.Errorf("failed to read holdings: %w", err)
+		}
+	}
+	return nil
+}
+
+func adventHoldings(q queryer, guildID, userID, collection string) (AdventHoldings, error) {
+	h := AdventHoldings{}
+	err := adventHoldingRows(q, guildID, userID, collection, func(_, key string, n int64) { h[key] += n })
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// AdventUserHoldings returns a user's set pieces plus the duds they hold in
+// the event's collection.
 func (db *DB) AdventUserHoldings(guildID, userID, collection string) (AdventHoldings, error) {
 	return adventHoldings(db.conn, guildID, userID, collection)
 }
 
-// AdventCollectionHoldings returns every user's holdings in a collection.
+// AdventCollectionHoldings returns every user's holdings.
 func (db *DB) AdventCollectionHoldings(guildID, collection string) (map[string]AdventHoldings, error) {
-	rows, err := db.conn.Query(
-		`SELECT user_id, name_key, count FROM score_items WHERE guild_id = ? AND collection_key = ?`,
-		guildID, ScoreCollectionKey(collection))
-	if err != nil {
-		return nil, fmt.Errorf("failed to load collection holdings: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
 	out := map[string]AdventHoldings{}
-	for rows.Next() {
-		var user, key string
-		var n int64
-		if err := rows.Scan(&user, &key, &n); err != nil {
-			return nil, fmt.Errorf("failed to scan collection holdings: %w", err)
-		}
+	err := adventHoldingRows(db.conn, guildID, "", collection, func(user, key string, n int64) {
 		if out[user] == nil {
 			out[user] = AdventHoldings{}
 		}
-		out[user][key] = n
+		out[user][key] += n
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+// addAdventPiece adds count of a validated set piece inside a transaction.
+func addAdventPiece(q queryer, guildID, userID, name string, count int64) (GiveResult, error) {
+	key := scoreItemKey(name)
+	var held int64
+	err := q.QueryRow(`SELECT count FROM advent_pieces WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
+		guildID, userID, key).Scan(&held)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		_, err = q.Exec(`INSERT INTO advent_pieces (guild_id, user_id, name_key, name, count) VALUES (?, ?, ?, ?, ?)`,
+			guildID, userID, key, name, count)
+	case err != nil:
+		return 0, fmt.Errorf("failed to look up piece: %w", err)
+	case held > math.MaxInt64-count:
+		return GiveOverflow, nil
+	default:
+		_, err = q.Exec(`UPDATE advent_pieces SET count = count + ? WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
+			count, guildID, userID, key)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to add piece: %w", err)
+	}
+	return GiveApplied, nil
+}
+
+// removeAdventPiece removes count of a set piece inside a transaction; held
+// is how many the user had.
+func removeAdventPiece(q queryer, guildID, userID, name string, count int64) (TakeResult, int64, error) {
+	key := scoreItemKey(name)
+	var held int64
+	err := q.QueryRow(`SELECT count FROM advent_pieces WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
+		guildID, userID, key).Scan(&held)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return TakeNotHeld, 0, nil
+	case err != nil:
+		return 0, 0, fmt.Errorf("failed to look up piece: %w", err)
+	case held < count:
+		return TakeInsufficient, held, nil
+	case held == count:
+		_, err = q.Exec(`DELETE FROM advent_pieces WHERE guild_id = ? AND user_id = ? AND name_key = ?`, guildID, userID, key)
+	default:
+		_, err = q.Exec(`UPDATE advent_pieces SET count = count - ? WHERE guild_id = ? AND user_id = ? AND name_key = ?`,
+			count, guildID, userID, key)
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to remove piece: %w", err)
+	}
+	return TakeApplied, held, nil
+}
+
+// GiveAdventItem adds count of an item: duds go into the event's score_items
+// collection, set pieces into advent_pieces.
+func (db *DB) GiveAdventItem(guildID, userID, collection, name string, count int64) (GiveResult, error) {
+	name, err := validateScoreItem(name, count)
+	if err != nil {
+		return 0, err
+	}
+	if IsAdventDud(name) {
+		return db.GiveScoreItemInCollection(guildID, userID, collection, name, count)
+	}
+	tx, err := db.conn.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("failed to begin piece give: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := addAdventPiece(tx, guildID, userID, name, count)
+	if err != nil || res != GiveApplied {
+		return res, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("failed to commit piece give: %w", err)
+	}
+	return GiveApplied, nil
+}
+
+// TakeAdventItem removes count of an item from wherever it is stored.
+func (db *DB) TakeAdventItem(guildID, userID, collection, name string, count int64) (TakeResult, int64, error) {
+	name, err := validateScoreItem(name, count)
+	if err != nil {
+		return 0, 0, err
+	}
+	if IsAdventDud(name) {
+		return db.TakeScoreItemInCollection(guildID, userID, collection, name, count)
+	}
+	tx, err := db.conn.Begin()
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to begin piece take: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, held, err := removeAdventPiece(tx, guildID, userID, name, count)
+	if err != nil || res != TakeApplied {
+		return res, held, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("failed to commit piece take: %w", err)
+	}
+	return TakeApplied, held, nil
 }
 
 // Doors
@@ -327,8 +473,9 @@ type AdventDoor struct {
 	Day  int // set for daily doors
 }
 
-// AdventPack is what a door rolled. Items are display names granted into the
-// collection; BonusDoor queues one more bonus door.
+// AdventPack is what a door rolled. Items are display names: registered duds
+// go into the collection, everything else into advent_pieces. BonusDoor
+// queues one more bonus door.
 type AdventPack struct {
 	Items     []string
 	BonusDoor bool
@@ -437,7 +584,12 @@ func (db *DB) OpenAdventDoor(req AdventOpenRequest) (AdventOpenResult, error) {
 		if err != nil {
 			return res, err
 		}
-		result, err := addScoreItem(tx, req.GuildID, req.UserID, req.Collection, name, 1)
+		var result GiveResult
+		if IsAdventDud(name) {
+			result, err = addScoreItem(tx, req.GuildID, req.UserID, req.Collection, name, 1)
+		} else {
+			result, err = addAdventPiece(tx, req.GuildID, req.UserID, name, 1)
+		}
 		if err != nil {
 			return res, err
 		}
@@ -750,12 +902,15 @@ func (db *DB) AcceptAdventTrade(id int64, collection string, now time.Time, guar
 			if err != nil {
 				return err
 			}
-			if r, _, err := removeScoreItem(tx, t.GuildID, from, collection, name, it.Count); err != nil {
+			if IsAdventDud(name) {
+				return fmt.Errorf("trade item %q is soulbound", name)
+			}
+			if r, _, err := removeAdventPiece(tx, t.GuildID, from, name, it.Count); err != nil {
 				return err
 			} else if r != TakeApplied {
 				return fmt.Errorf("trade item %q vanished mid-trade", name)
 			}
-			if r, err := addScoreItem(tx, t.GuildID, to, collection, name, it.Count); err != nil {
+			if r, err := addAdventPiece(tx, t.GuildID, to, name, it.Count); err != nil {
 				return err
 			} else if r != GiveApplied {
 				return fmt.Errorf("trade item %q overflowed", name)
@@ -1005,6 +1160,7 @@ func (db *DB) ResetAdvent(guildID, collection string) error {
 		{`DELETE FROM advent_door_claims WHERE guild_id = ?`, []any{guildID}},
 		{`DELETE FROM advent_users WHERE guild_id = ?`, []any{guildID}},
 		{`DELETE FROM advent_state WHERE guild_id = ?`, []any{guildID}},
+		{`DELETE FROM advent_pieces WHERE guild_id = ?`, []any{guildID}},
 		{`DELETE FROM score_items WHERE guild_id = ? AND collection_key = ?`, []any{guildID, ScoreCollectionKey(collection)}},
 	} {
 		if _, err := tx.Exec(q.sql, q.args...); err != nil {

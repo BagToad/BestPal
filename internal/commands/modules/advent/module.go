@@ -262,7 +262,7 @@ func (m *Module) ConfigSettings() []config.Setting {
 		},
 		{
 			Key: config.KeyAdventCollectionName, Category: config.CategoryAdvent, Label: "Collection name",
-			Description: "The /score collection event items are stored in.",
+			Description: "The /things collection soulbound duds are stored in. Set pieces are kept separately.",
 			Kind:        config.KindString, Default: config.AdventDefaultCollection, Validate: config.ValidateCollectionName,
 		},
 	}
@@ -449,16 +449,22 @@ func doorLabel(door database.AdventDoor, today int) string {
 
 // logLine is a door's public activity log line.
 func logLine(now time.Time, userID string, door database.AdventDoor, today int, roll Roll, completed []SetChange) string {
-	var parts []string
+	var colors []string
+	var duds []string
 	for _, it := range roll.Items {
-		parts = append(parts, logItem(it))
+		if it.Dud() {
+			duds = append(duds, dudIcon+" *"+it.Name+"*")
+		} else {
+			colors = append(colors, it.Icon())
+		}
 	}
-	line := fmt.Sprintf("• <t:%d:t> <@%s> opened %s: %s", now.Unix(), userID, doorLabel(door, today), strings.Join(parts, ", "))
+	parts := append([]string{strings.Join(colors, " ")}, duds...)
 	if roll.BonusDoor {
-		line += ", 🎁 **Bonus Door!**"
+		parts = append(parts, "🎁 **Bonus Door!**")
 	}
+	line := fmt.Sprintf("• <t:%d:t> <@%s> opened %s: %s", now.Unix(), userID, doorLabel(door, today), strings.Join(parts, " · "))
 	for _, c := range completed {
-		line += fmt.Sprintf(" 🎉 Completed **%s** (+%s)!", c.Set.Name, pluralPts(c.PointDelta()))
+		line += fmt.Sprintf(" 🎉 Completed %s!", c.Set.Label())
 	}
 	return line
 }
@@ -478,7 +484,7 @@ func revealMessage(res database.AdventOpenResult, roll Roll, today int, before, 
 		b.WriteString("\n🎁 **Mystery Slot: Free Bonus Door!** Click **Open Door** again for a fresh pack.")
 	}
 	for _, c := range gains(setChanges(before, after)) {
-		fmt.Fprintf(&b, "\n🎉 Completed **%s** (+%s)!", c.Set.Name, pluralPts(c.PointDelta()))
+		fmt.Fprintf(&b, "\n🎉 Completed %s (+%s)!", c.Set.Label(), pluralPts(c.PointDelta()))
 	}
 	fmt.Fprintf(&b, "\n\nYou now have **%s**.", pluralPts(scoreHoldings(after).Points))
 
@@ -601,65 +607,75 @@ func truncateField(s string) string {
 	return s
 }
 
-// collectionEmbed is /advent's checklist of every set plus duds.
+// missingUnique is how many different pieces of a set the holdings still
+// need for their next completed copy.
+func missingUnique(h Holdings, s *Set) int {
+	n := completedCopies(h, s)
+	missing := 0
+	for _, name := range s.Items {
+		if held(h, name) <= n {
+			missing++
+		}
+	}
+	return missing
+}
+
+// legendText is /advent's key: which colours are worth what.
+func legendText() string {
+	var b strings.Builder
+	for _, tier := range []Tier{TierSmall, TierLarge, TierHighValue} {
+		var colors []string
+		for _, s := range sets {
+			if s.Tier == tier {
+				colors = append(colors, s.Color)
+			}
+		}
+		mark := ""
+		if tier == TierHighValue {
+			mark = highValueMark
+		}
+		fmt.Fprintf(&b, "%s%s %s per set\n", strings.Join(colors, ""), mark, pluralPts(tier.Points()))
+	}
+	b.WriteString("A set needs one of each **different** piece in its colour; duplicates don't count twice.\n")
+	b.WriteString(dudIcon + " Duds are soulbound trinkets: no points, no trades.")
+	return b.String()
+}
+
+// collectionEmbed is /advent's per-colour progress. It shows how many
+// different pieces each set still needs without naming them.
 func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank int, showBonus bool) *discordgo.MessageEmbed {
 	sc := scoreHoldings(h)
 	rankText := "—"
 	if rank > 0 {
 		rankText = fmt.Sprintf("#%d", rank)
 	}
-	desc := fmt.Sprintf("<@%s>\n**Points:** %d · **Rank:** %s · **Completed Sets:** %d · **Doors Opened:** %d",
-		userID, sc.Points, rankText, sc.Sets, user.DoorsOpened)
-	if showBonus {
-		desc += fmt.Sprintf(" · **Queued Bonus Doors:** %d", user.BonusDoorsAvailable)
+	desc := fmt.Sprintf("<@%s>\n**%s** · Rank **%s** · **%d** sets · **%d** doors · %s **%d** duds",
+		userID, pluralPts(sc.Points), rankText, sc.Sets, user.DoorsOpened, dudIcon, sc.Duds)
+	if showBonus && user.BonusDoorsAvailable > 0 {
+		desc += fmt.Sprintf(" · 🎁 **%d** bonus ready", user.BonusDoorsAvailable)
 	}
-	embed := &discordgo.MessageEmbed{
+	var lines []string
+	for _, s := range sets {
+		line := s.Color
+		if s.Tier == TierHighValue {
+			line += highValueMark
+		}
+		line += " " + s.Name
+		if n := sc.Completed[s.ID]; n > 0 {
+			line += fmt.Sprintf(" ✅×%d", n)
+		}
+		line += fmt.Sprintf(" · need **%d** more", missingUnique(h, s))
+		lines = append(lines, line)
+	}
+	return &discordgo.MessageEmbed{
 		Title:       "🎄 Holiday Collection",
 		Description: desc,
 		Color:       festiveColor,
+		Fields: []*discordgo.MessageEmbedField{
+			{Name: "Sets", Value: truncateField(strings.Join(lines, "\n"))},
+			{Name: "Legend", Value: truncateField(legendText())},
+		},
 	}
-	for _, tier := range []Tier{TierSmall, TierLarge, TierHighValue} {
-		var lines []string
-		for _, s := range sets {
-			if s.Tier != tier {
-				continue
-			}
-			n := sc.Completed[s.ID]
-			status := "⬜"
-			if n > 0 {
-				status = fmt.Sprintf("✅ %dx", n)
-			}
-			var pieces []string
-			for _, name := range s.Items {
-				if c := held(h, name); c > 0 {
-					pieces = append(pieces, fmt.Sprintf("%s ×%d", name, c))
-				} else {
-					pieces = append(pieces, "~~"+name+"~~")
-				}
-			}
-			lines = append(lines, fmt.Sprintf("%s **%s**: %s", status, s.Name, strings.Join(pieces, ", ")))
-		}
-		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-			Name:  fmt.Sprintf("%s %s Sets (%s each)", tier.Badge(), tier.Name(), pluralPts(tier.Points())),
-			Value: truncateField(strings.Join(lines, "\n")),
-		})
-	}
-	var duds []string
-	for _, d := range dudItems {
-		if c := held(h, d.Name); c > 0 {
-			duds = append(duds, fmt.Sprintf("%s ×%d", d.Name, c))
-		}
-	}
-	dudText := "None yet. Lucky!"
-	if len(duds) > 0 {
-		dudText = strings.Join(duds, ", ")
-	}
-	embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-		Name:  fmt.Sprintf("🗑️ Soulbound Duds (%d)", sc.Duds),
-		Value: truncateField(dudText),
-	})
-	embed.Footer = &discordgo.MessageEmbedFooter{Text: "Strikethrough = missing. Trade spares with /trade."}
-	return embed
 }
 
 const leaderboardSize = 10
@@ -761,7 +777,7 @@ func leaderboardEmbed(all []standing, callerID string, t serverTotals) *discordg
 		if top == 1 {
 			noun = "dud"
 		}
-		fmt.Fprintf(&b, "\n🗑️ **Top Dud Collector:** %s (%d %s)", strings.Join(names, ", "), top, noun)
+		fmt.Fprintf(&b, "\n"+dudIcon+" **Top Dud Collector:** %s (%d %s)", strings.Join(names, ", "), top, noun)
 	}
 	return &discordgo.MessageEmbed{
 		Title:       "🏆 Advent Calendar Leaderboard",

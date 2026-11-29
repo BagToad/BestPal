@@ -140,7 +140,7 @@ func lastResponse(t *testing.T, c *capture) *discordgo.InteractionResponse {
 func give(t *testing.T, db *database.DB, user string, items ...string) {
 	t.Helper()
 	for _, it := range items {
-		_, err := db.GiveScoreItemInCollection("guild1", user, config.AdventDefaultCollection, it, 1)
+		_, err := db.GiveAdventItem("guild1", user, config.AdventDefaultCollection, it, 1)
 		require.NoError(t, err)
 	}
 }
@@ -257,7 +257,8 @@ func TestDoorFlow(t *testing.T) {
 	assert.Equal(t, logID, logEdit.ID)
 	line := (*logEdit.Embeds)[0].Description
 	assert.Contains(t, line, "<@alice> opened **Day 4** *(catch-up)*: ")
-	assert.Contains(t, line, "🗑️ *Empty Gift Card*")
+	assert.Contains(t, line, "🪩 *Empty Gift Card*")
+	assert.NotContains(t, line, "Candy", "set pieces show as colours only")
 	assert.NotNil(t, logEdit.AllowedMentions)
 
 	m.HandleComponent(m.session, click(openDoorID, "alice"))
@@ -326,8 +327,8 @@ func TestLogSpillsIntoParts(t *testing.T) {
 	require.NoError(t, err)
 	firstPanel := st.PanelMessageID
 
-	for k := range 40 {
-		m.HandleComponent(m.session, click(openDoorID, fmt.Sprintf("user%02d", k)))
+	for k := range 120 {
+		m.HandleComponent(m.session, click(openDoorID, fmt.Sprintf("user%03d", k)))
 	}
 	st, err = db.GetAdventState("guild1")
 	require.NoError(t, err)
@@ -538,7 +539,7 @@ func TestTradeAcceptAndConfirm(t *testing.T) {
 	assert.Equal(t, discordgo.InteractionResponseChannelMessageWithSource, card.Type)
 	assert.Zero(t, card.Data.Flags, "the card is public")
 	assert.Equal(t, []string{"bob"}, card.Data.AllowedMentions.Users)
-	assert.Contains(t, card.Data.Embeds[0].Description, "break <@bob>'s **Holiday Candies** set (-1 pt)")
+	assert.Contains(t, card.Data.Embeds[0].Description, "break <@bob>'s ❤️ **Holiday Candies** set (-1 pt)")
 	accept := card.Data.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
 	assert.Equal(t, tradeAcceptPfx+"1", accept)
 
@@ -548,7 +549,7 @@ func TestTradeAcceptAndConfirm(t *testing.T) {
 
 	m.HandleComponent(m.session, click(accept, "bob"))
 	prompt := lastResponse(t, c).Data
-	assert.Contains(t, prompt.Content, "break your **Holiday Candies**")
+	assert.Contains(t, prompt.Content, "break your ❤️ **Holiday Candies**")
 	confirm := prompt.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
 	assert.Equal(t, tradeConfirmPfx+"1", confirm)
 	assert.EqualValues(t, 1, holdings(t, db, "bob")[itemKey("Ribbon Candy")], "nothing moved yet")
@@ -559,7 +560,7 @@ func TestTradeAcceptAndConfirm(t *testing.T) {
 	assert.Contains(t, r.Data.Content, "Trade complete")
 	cardEdit := c.edits[len(c.edits)-1]
 	assert.Equal(t, "✅ Trade Accepted", (*cardEdit.Embeds)[0].Title)
-	assert.Contains(t, (*cardEdit.Embeds)[0].Description, "<@bob> broke **Holiday Candies**")
+	assert.Contains(t, (*cardEdit.Embeds)[0].Description, "<@bob> broke ❤️ **Holiday Candies**")
 	assert.Empty(t, *cardEdit.Components)
 
 	tr, _, err := db.GetAdventTrade(1)
@@ -706,7 +707,7 @@ func TestAdjustItemAndCollection(t *testing.T) {
 		strOpt("action", "add"), userOpt("user", "alice"), strOpt("item", "ribbon candy"), intOpt("count", 2))))
 	msg := lastResponse(t, c).Data.Content
 	assert.Contains(t, msg, "now has 2× Ribbon Candy")
-	assert.Contains(t, msg, "🎉 Completed **Holiday Candies** (+1 pt)")
+	assert.Contains(t, msg, "🎉 Completed ❤️ **Holiday Candies** (+1 pt)")
 
 	m.handleAdmin(m.session, command("advent-admin", "mod", modPerms, subcommand("adjust-item",
 		strOpt("action", "remove"), userOpt("user", "alice"), strOpt("item", "Eggnog"))))
@@ -718,19 +719,32 @@ func TestAdjustItemAndCollection(t *testing.T) {
 
 	give(t, db, "alice", "Wet Mitten")
 	give(t, db, "bob", "Wet Mitten", "Wet Mitten")
+	// Only duds live in the things collection; a set-piece name given there
+	// directly doesn't count toward sets.
+	things, err := db.GetScoreItemsInCollection("guild1", "alice", config.AdventDefaultCollection)
+	require.NoError(t, err)
+	assert.Equal(t, []database.ScoreItem{{Name: "Wet Mitten", Count: 1}}, things)
+	_, err = db.GiveScoreItemInCollection("guild1", "alice", config.AdventDefaultCollection, "Eggnog", 1)
+	require.NoError(t, err)
+	require.NoError(t, db.GrantAdventBonusDoors("guild1", []string{"alice"}, 1, testNow))
 	m.handleCollection(m.session, command("advent", "alice", 0))
 	e := lastResponse(t, c).Data.Embeds[0]
-	assert.Contains(t, e.Description, "**Points:** 1 · **Rank:** #1 · **Completed Sets:** 1")
-	assert.Contains(t, e.Description, "Queued Bonus Doors")
-	assert.Contains(t, e.Fields[0].Value, "✅ 1x **Holiday Candies**")
-	assert.Contains(t, e.Fields[0].Value, "~~Eggnog~~")
-	assert.Equal(t, "🗑️ Soulbound Duds (1)", e.Fields[3].Name)
+	assert.Contains(t, e.Description, "**1 pt** · Rank **#1** · **1** sets")
+	assert.Contains(t, e.Description, "🪩 **1** duds")
+	assert.Contains(t, e.Description, "bonus ready")
+	assert.Contains(t, e.Fields[0].Value, "❤️ Holiday Candies ✅×1 · need **3** more")
+	assert.Contains(t, e.Fields[0].Value, "🤎 Cozy Hot Drinks · need **4** more", "pieces outside advent_pieces don't count")
+	assert.Contains(t, e.Fields[0].Value, "💜✨ Grandma's Vintage Heirlooms")
+	assert.NotContains(t, e.Fields[0].Value, "Candy Cane", "missing pieces aren't named")
+	assert.Contains(t, e.Fields[1].Value, "❤️🩷🤎🧡 1 pt per set")
+	assert.Contains(t, e.Fields[1].Value, "💜🖤🤍✨ 4 pts per set")
+	assert.Contains(t, e.Fields[1].Value, "different")
 	for _, f := range e.Fields {
 		assert.LessOrEqual(t, len([]rune(f.Value)), maxFieldLen)
 	}
 
 	m.handleCollection(m.session, command("advent", "bob", 0, userOpt("user", "alice")))
-	assert.NotContains(t, lastResponse(t, c).Data.Embeds[0].Description, "Queued Bonus Doors", "only self or mods see bonus doors")
+	assert.NotContains(t, lastResponse(t, c).Data.Embeds[0].Description, "bonus ready", "only self or mods see bonus doors")
 
 	m.handleLeaderboard(m.session, command("advent-leaderboard", "bob", 0))
 	lb := lastResponse(t, c).Data.Embeds[0]

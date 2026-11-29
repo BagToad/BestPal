@@ -41,25 +41,17 @@ func (t Tier) Name() string {
 	}
 }
 
-// Badge is the tier's emoji.
-func (t Tier) Badge() string {
-	switch t {
-	case TierSmall:
-		return "🔹"
-	case TierLarge:
-		return "🔷"
-	default:
-		return "⭐"
-	}
-}
-
 // Set is a collectible set. Holding one of every item completes one copy.
 type Set struct {
 	ID    string
 	Name  string
 	Tier  Tier
+	Color string // heart emoji; each set has its own
 	Items []string
 }
+
+// Label is the set's colour plus bolded name, e.g. "❤️ **Holiday Candies**".
+func (s *Set) Label() string { return s.Color + " **" + s.Name + "**" }
 
 // Points is how many points one completed copy is worth.
 func (s *Set) Points() int64 { return s.Tier.Points() }
@@ -73,18 +65,36 @@ type Item struct {
 // Dud reports whether the item is a soulbound dud (no points, not tradable).
 func (it *Item) Dud() bool { return it.Set == nil }
 
+// highValueMark follows the colour of high-value set pieces.
+const highValueMark = "✨"
+
+// dudIcon marks soulbound duds: trinkets outside the set colours.
+const dudIcon = "🪩"
+
+// Icon is the item's colour (plus ✨ when high-value), or the dud icon.
+func (it *Item) Icon() string {
+	switch {
+	case it.Dud():
+		return dudIcon
+	case it.Set.Tier == TierHighValue:
+		return it.Set.Color + highValueMark
+	default:
+		return it.Set.Color
+	}
+}
+
 var sets = []*Set{
-	{ID: "holiday_candies", Name: "Holiday Candies", Tier: TierSmall, Items: []string{"Candy Cane", "Chocolate Orange", "Peppermint Bark", "Ribbon Candy"}},
-	{ID: "stocking_stuffers", Name: "Stocking Stuffers", Tier: TierSmall, Items: []string{"Pack of Socks", "Fleece Blanket", "Novelty Mug", "Lip Balm Trio"}},
-	{ID: "cozy_hot_drinks", Name: "Cozy Hot Drinks", Tier: TierSmall, Items: []string{"Hot Cocoa with Marshmallows", "Spiced Apple Cider", "Eggnog", "Peppermint Mocha"}},
-	{ID: "christmas_cookies", Name: "Christmas Cookies", Tier: TierSmall, Items: []string{"Gingerbread Man", "Frosted Sugar Tree", "Snickerdoodle", "Shortbread Star"}},
-	{ID: "tree_ornaments", Name: "Tree Ornaments", Tier: TierLarge, Items: []string{"Glass Bauble", "Tinsel Garland", "Popcorn String", "Wooden Nutcracker", "Star Tree Topper"}},
-	{ID: "outdoor_decorations", Name: "Outdoor Decorations", Tier: TierLarge, Items: []string{"Inflatable Snowman", "Icicle Lights", "Front Door Wreath", "Light-Up Reindeer", "Giant Lawn Candy Cane"}},
-	{ID: "winter_wardrobe", Name: "Winter Wardrobe", Tier: TierLarge, Items: []string{"Ugly Christmas Sweater", "Wool Mittens", "Knit Scarf", "Snow Boots", "Fuzzy Earmuffs"}},
-	{ID: "holiday_feast", Name: "Holiday Feast", Tier: TierLarge, Items: []string{"Roast Turkey", "Glazed Ham", "Mashed Potatoes & Gravy", "Cranberry Sauce", "Yule Log Cake"}},
-	{ID: "vintage_heirlooms", Name: "Grandma's Vintage Heirlooms", Tier: TierHighValue, Items: []string{"Light-Up Ceramic Christmas Tree", "Spinning Brass Angel Chimes", "Hidden Glass Tree Pickle"}},
-	{ID: "christmas_morning_98", Name: "Christmas Morning '98", Tier: TierHighValue, Items: []string{"13-Inch CRT Television", "Translucent Purple Controller", "Pokémon Yellow for Game Boy"}},
-	{ID: "most_stolen_gifts", Name: "Most-Stolen Party Gifts", Tier: TierHighValue, Items: []string{"Countertop Espresso Machine", "Heated Weighted Blanket", "Countertop Popcorn Maker"}},
+	{ID: "holiday_candies", Name: "Holiday Candies", Tier: TierSmall, Color: "❤️", Items: []string{"Candy Cane", "Chocolate Orange", "Peppermint Bark", "Ribbon Candy"}},
+	{ID: "stocking_stuffers", Name: "Stocking Stuffers", Tier: TierSmall, Color: "🩷", Items: []string{"Pack of Socks", "Fleece Blanket", "Novelty Mug", "Lip Balm Trio"}},
+	{ID: "cozy_hot_drinks", Name: "Cozy Hot Drinks", Tier: TierSmall, Color: "🤎", Items: []string{"Hot Cocoa with Marshmallows", "Spiced Apple Cider", "Eggnog", "Peppermint Mocha"}},
+	{ID: "christmas_cookies", Name: "Christmas Cookies", Tier: TierSmall, Color: "🧡", Items: []string{"Gingerbread Man", "Frosted Sugar Tree", "Snickerdoodle", "Shortbread Star"}},
+	{ID: "tree_ornaments", Name: "Tree Ornaments", Tier: TierLarge, Color: "💚", Items: []string{"Glass Bauble", "Tinsel Garland", "Popcorn String", "Wooden Nutcracker", "Star Tree Topper"}},
+	{ID: "outdoor_decorations", Name: "Outdoor Decorations", Tier: TierLarge, Color: "🩵", Items: []string{"Inflatable Snowman", "Icicle Lights", "Front Door Wreath", "Light-Up Reindeer", "Giant Lawn Candy Cane"}},
+	{ID: "winter_wardrobe", Name: "Winter Wardrobe", Tier: TierLarge, Color: "💙", Items: []string{"Ugly Christmas Sweater", "Wool Mittens", "Knit Scarf", "Snow Boots", "Fuzzy Earmuffs"}},
+	{ID: "holiday_feast", Name: "Holiday Feast", Tier: TierLarge, Color: "💛", Items: []string{"Roast Turkey", "Glazed Ham", "Mashed Potatoes & Gravy", "Cranberry Sauce", "Yule Log Cake"}},
+	{ID: "vintage_heirlooms", Name: "Grandma's Vintage Heirlooms", Tier: TierHighValue, Color: "💜", Items: []string{"Light-Up Ceramic Christmas Tree", "Spinning Brass Angel Chimes", "Hidden Glass Tree Pickle"}},
+	{ID: "christmas_morning_98", Name: "Christmas Morning '98", Tier: TierHighValue, Color: "🖤", Items: []string{"13-Inch CRT Television", "Translucent Purple Controller", "Pokémon Yellow for Game Boy"}},
+	{ID: "most_stolen_gifts", Name: "Most-Stolen Party Gifts", Tier: TierHighValue, Color: "🤍", Items: []string{"Countertop Espresso Machine", "Heated Weighted Blanket", "Countertop Popcorn Maker"}},
 }
 
 var dudNames = []string{
@@ -121,6 +131,7 @@ func init() {
 		addItem(it)
 		dudItems = append(dudItems, it)
 	}
+	database.RegisterAdventDuds(dudNames...)
 }
 
 func addItem(it *Item) {
@@ -289,27 +300,12 @@ func tradeSides(proposer, target Holdings, give, want []string) (Holdings, Holdi
 }
 
 // describeItem renders an item for a reveal or trade card, e.g.
-// "⭐ **13-Inch CRT Television** · Christmas Morning '98".
+// "🖤✨ **13-Inch CRT Television** · Christmas Morning '98".
 func describeItem(it *Item) string {
 	if it.Dud() {
-		return "🗑️ *" + it.Name + "* · Soulbound Dud"
+		return dudIcon + " *" + it.Name + "* · soulbound trinket"
 	}
-	if it.Set.Tier == TierHighValue {
-		return fmt.Sprintf("⭐ **%s** · %s (High-Value)", it.Name, it.Set.Name)
-	}
-	return fmt.Sprintf("%s %s · %s (%s)", it.Set.Tier.Badge(), it.Name, it.Set.Name, it.Set.Tier.Name())
-}
-
-// logItem renders an item for the public activity log.
-func logItem(it *Item) string {
-	switch {
-	case it.Dud():
-		return "🗑️ *" + it.Name + "*"
-	case it.Set.Tier == TierHighValue:
-		return "⭐ **" + it.Name + "**"
-	default:
-		return it.Name
-	}
+	return fmt.Sprintf("%s **%s** · %s", it.Icon(), it.Name, it.Set.Name)
 }
 
 func pluralPts(n int64) string {

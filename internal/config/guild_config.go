@@ -604,7 +604,7 @@ func (gc *GuildConfig) GetAdventPostTradeHours() int {
 	return n
 }
 
-// GetAdventCollectionName returns the /score collection event items live in.
+// GetAdventCollectionName returns the /score collection soulbound duds live in.
 func (gc *GuildConfig) GetAdventCollectionName() string {
 	name := strings.TrimSpace(gc.resolveString(KeyAdventCollectionName))
 	if name == "" || len([]rune(name)) > AdventMaxCollectionLen {

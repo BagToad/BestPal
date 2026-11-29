@@ -175,7 +175,7 @@ func parseTradeItems(opts map[string]string) (tradeOffer, string) {
 func breakWarnings(userID string, before, after Holdings) []string {
 	var out []string
 	for _, c := range losses(setChanges(before, after)) {
-		out = append(out, fmt.Sprintf("⚠️ Heads up: This trade will break <@%s>'s **%s** set (%s)", userID, c.Set.Name, pluralPts(c.PointDelta())))
+		out = append(out, fmt.Sprintf("⚠️ Heads up: This trade will break <@%s>'s %s set (%s)", userID, c.Set.Label(), pluralPts(c.PointDelta())))
 	}
 	return out
 }
@@ -478,7 +478,7 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 		var lines []string
 		var lost int64
 		for _, c := range acceptLosses(t, res.TargetBefore) {
-			lines = append(lines, fmt.Sprintf("**%s** (%s)", c.Set.Name, pluralPts(c.PointDelta())))
+			lines = append(lines, fmt.Sprintf("%s (%s)", c.Set.Label(), pluralPts(c.PointDelta())))
 			lost += c.PointDelta()
 		}
 		m.respondEphemeral(s, i,
@@ -541,9 +541,9 @@ func tradeNotes(userID string, before, after Holdings) []string {
 	var out []string
 	for _, c := range setChanges(before, after) {
 		if c.Delta > 0 {
-			out = append(out, fmt.Sprintf("🎉 <@%s> completed **%s** (+%s)!", userID, c.Set.Name, pluralPts(c.PointDelta())))
+			out = append(out, fmt.Sprintf("🎉 <@%s> completed %s (+%s)!", userID, c.Set.Label(), pluralPts(c.PointDelta())))
 		} else {
-			out = append(out, fmt.Sprintf("💔 <@%s> broke **%s** (%s).", userID, c.Set.Name, pluralPts(c.PointDelta())))
+			out = append(out, fmt.Sprintf("💔 <@%s> broke %s (%s).", userID, c.Set.Label(), pluralPts(c.PointDelta())))
 		}
 	}
 	return out

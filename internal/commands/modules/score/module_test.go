@@ -920,7 +920,7 @@ func TestCollections_ModToolsStayOnGeneralThings(t *testing.T) {
 	m, _ := newTestModule(t, nil)
 	seedCollections(t, m)
 	m.handleTake(nil, interaction("take", "mod1", userOpt("user1"), thingOpt("Wet Mitten")))
-	h, err := m.store.(*database.DB).AdventUserHoldings("guild1", "user1", "Holiday 2026")
+	items, err := m.store.GetScoreItemsInCollection("guild1", "user1", "Holiday 2026")
 	require.NoError(t, err)
-	assert.Equal(t, int64(3), h["wet mitten"])
+	assert.Equal(t, []database.ScoreItem{{Name: "Wet Mitten", Count: 3}}, items)
 }

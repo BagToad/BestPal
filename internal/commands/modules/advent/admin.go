@@ -451,14 +451,14 @@ func (m *Module) handleAdjustItem(s *discordgo.Session, i *discordgo.Interaction
 	}
 	switch action {
 	case "add":
-		res, err := m.store.GiveScoreItemInCollection(i.GuildID, userID, collection, it.Name, count)
+		res, err := m.store.GiveAdventItem(i.GuildID, userID, collection, it.Name, count)
 		if err != nil || res != database.GiveApplied {
 			m.config.Logger.Errorf("advent: adjust add failed: %v", err)
 			m.respondEphemeral(s, i, "❌ Failed to add the item.")
 			return
 		}
 	case "remove":
-		res, held, err := m.store.TakeScoreItemInCollection(i.GuildID, userID, collection, it.Name, count)
+		res, held, err := m.store.TakeAdventItem(i.GuildID, userID, collection, it.Name, count)
 		if err != nil {
 			m.config.Logger.Errorf("advent: adjust remove failed: %v", err)
 			m.respondEphemeral(s, i, "❌ Failed to remove the item.")
@@ -478,9 +478,9 @@ func (m *Module) handleAdjustItem(s *discordgo.Session, i *discordgo.Interaction
 	msg := fmt.Sprintf("✅ <@%s> now has %d× %s.", userID, after[itemKey(it.Name)], it.Name)
 	for _, c := range setChanges(before, after) {
 		if c.Delta > 0 {
-			msg += fmt.Sprintf("\n🎉 Completed **%s** (+%s)", c.Set.Name, pluralPts(c.PointDelta()))
+			msg += fmt.Sprintf("\n🎉 Completed %s (+%s)", c.Set.Label(), pluralPts(c.PointDelta()))
 		} else {
-			msg += fmt.Sprintf("\n💔 Broke **%s** (%s)", c.Set.Name, pluralPts(c.PointDelta()))
+			msg += fmt.Sprintf("\n💔 Broke %s (%s)", c.Set.Label(), pluralPts(c.PointDelta()))
 		}
 	}
 	m.markDirty()

@@ -434,11 +434,13 @@ func (db *DB) GetScoreRankInCollection(guildID, collection, thing, userID string
 // PurgeScoreMember deletes everything a user holds in a guild, across every
 // collection, e.g. after they leave it.
 func (db *DB) PurgeScoreMember(guildID, userID string) error {
-	if _, err := db.conn.Exec(
-		`DELETE FROM score_items WHERE guild_id = ? AND user_id = ?`,
-		guildID, userID,
-	); err != nil {
-		return fmt.Errorf("failed to purge score member: %w", err)
+	for _, table := range []string{"score_items", "advent_pieces"} {
+		if _, err := db.conn.Exec(
+			`DELETE FROM `+table+` WHERE guild_id = ? AND user_id = ?`,
+			guildID, userID,
+		); err != nil {
+			return fmt.Errorf("failed to purge score member: %w", err)
+		}
 	}
 	return nil
 }

@@ -629,6 +629,16 @@ func missingUnique(h Holdings, s *Set) int {
 	return missing
 }
 
+// uncollectedMark fills the empty slots of a set's progress row.
+const uncollectedMark = "🩶"
+
+// progressHearts shows progress toward a set's next copy: one coloured heart
+// per different piece held, grey for the rest, without saying which is which.
+func progressHearts(h Holdings, s *Set) string {
+	missing := missingUnique(h, s)
+	return strings.Repeat(s.Color, len(s.Items)-missing) + strings.Repeat(uncollectedMark, missing)
+}
+
 // legendText is /advent's key: which colours are worth what.
 func legendText() string {
 	var b strings.Builder
@@ -647,6 +657,7 @@ func legendText() string {
 		}
 		fmt.Fprintf(&b, "%s%s %d pieces · %s per set\n", strings.Join(colors, ""), mark, pieces, pluralPts(tier.Points()))
 	}
+	b.WriteString(uncollectedMark + " = uncollected · ✅ = completed sets\n")
 	b.WriteString("A set needs one of each **different** piece in its colour; duplicates don't count.\n")
 	b.WriteString(dudIcon + " Duds are soulbound trinkets: no points, no trades.")
 	return b.String()
@@ -671,11 +682,10 @@ func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank i
 		if s.Tier == TierHighValue {
 			line += highValueMark
 		}
-		line += " " + s.Name
+		line += " " + s.Name + ": " + progressHearts(h, s)
 		if n := sc.Completed[s.ID]; n > 0 {
 			line += fmt.Sprintf(" ✅×%d", n)
 		}
-		line += fmt.Sprintf(" · need **%d** more", missingUnique(h, s))
 		lines = append(lines, line)
 	}
 	return &discordgo.MessageEmbed{

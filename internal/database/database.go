@@ -231,6 +231,9 @@ func (db *DB) initTables() error {
 	if _, err := db.conn.Exec(adventSchema); err != nil {
 		return fmt.Errorf("failed to create advent tables: %w", err)
 	}
+	if err := db.migrateAdvent(); err != nil {
+		return err
+	}
 
 	if _, err := db.conn.Exec(trickOrTreatSchema); err != nil {
 		return fmt.Errorf("failed to create trick-or-treat tables: %w", err)

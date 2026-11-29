@@ -188,7 +188,7 @@ func TestAdvent_TradeAccept(t *testing.T) {
 	require.Equal(t, AdventTradePending, tr.Status)
 	require.Equal(t, []AdventTradeItem{{"Star", 2}}, tr.Give)
 
-	res, err := db.AcceptAdventTrade(id, adventColl, adventNow)
+	res, err := db.AcceptAdventTrade(id, adventColl, adventNow, nil)
 	require.NoError(t, err)
 	require.Equal(t, AdventAcceptDone, res.Status)
 	require.Equal(t, int64(2), res.ProposerBefore["star"])
@@ -203,9 +203,31 @@ func TestAdvent_TradeAccept(t *testing.T) {
 	ua, _ := db.GetAdventUser("g", "a")
 	require.Equal(t, int64(1), ua.TradesCompleted)
 
-	res, err = db.AcceptAdventTrade(id, adventColl, adventNow)
+	res, err = db.AcceptAdventTrade(id, adventColl, adventNow, nil)
 	require.NoError(t, err)
 	require.Equal(t, AdventAcceptNotPending, res.Status)
+}
+
+func TestAdvent_TradeGuardRefusesWithoutChanges(t *testing.T) {
+	db := newAdventDB(t)
+	_, err := db.GiveScoreItemInCollection("g", "a", adventColl, "Star", 1)
+	require.NoError(t, err)
+	_, err = db.GiveScoreItemInCollection("g", "b", adventColl, "Bell", 1)
+	require.NoError(t, err)
+	id := newTrade(t, db, []AdventTradeItem{{"Star", 1}}, []AdventTradeItem{{"Bell", 1}}, adventNow.Add(time.Hour))
+
+	var seen AdventHoldings
+	res, err := db.AcceptAdventTrade(id, adventColl, adventNow, func(_, target AdventHoldings) bool {
+		seen = target
+		return false
+	})
+	require.NoError(t, err)
+	require.Equal(t, AdventAcceptNeedsConfirm, res.Status)
+	require.Equal(t, int64(1), seen["bell"])
+	tr, _, _ := db.GetAdventTrade(id)
+	require.Equal(t, AdventTradePending, tr.Status)
+	b, _ := db.AdventUserHoldings("g", "b", adventColl)
+	require.Equal(t, AdventHoldings{"bell": 1}, b, "nothing moved")
 }
 
 func TestAdvent_TradeFailsAndExpires(t *testing.T) {
@@ -214,14 +236,14 @@ func TestAdvent_TradeFailsAndExpires(t *testing.T) {
 	require.NoError(t, err)
 
 	short := newTrade(t, db, []AdventTradeItem{{"Star", 2}}, nil, adventNow.Add(time.Hour))
-	res, err := db.AcceptAdventTrade(short, adventColl, adventNow)
+	res, err := db.AcceptAdventTrade(short, adventColl, adventNow, nil)
 	require.NoError(t, err)
 	require.Equal(t, AdventAcceptInsufficient, res.Status)
 	tr, _, _ := db.GetAdventTrade(short)
 	require.Equal(t, AdventTradeFailed, tr.Status)
 
 	late := newTrade(t, db, []AdventTradeItem{{"Star", 1}}, nil, adventNow)
-	res, err = db.AcceptAdventTrade(late, adventColl, adventNow)
+	res, err = db.AcceptAdventTrade(late, adventColl, adventNow, nil)
 	require.NoError(t, err)
 	require.Equal(t, AdventAcceptExpired, res.Status)
 	a, _ := db.AdventUserHoldings("g", "a", adventColl)
@@ -272,10 +294,18 @@ func TestAdvent_BonusDrops(t *testing.T) {
 	u, _ := db.GetAdventUser("g", "u")
 	require.Equal(t, int64(1), u.BonusDoorsAvailable)
 
-	drops, err := db.ExpireAdventBonusDrops("", adventNow.Add(2*time.Hour))
+	other, err := db.CreateAdventBonusDrop(AdventBonusDrop{GuildID: "g", ChannelID: "c", CreatedBy: "m", ExpiresAt: adventNow.Add(3 * time.Hour)}, adventNow)
 	require.NoError(t, err)
-	require.Len(t, drops, 1)
+	drops, err := db.ExpireAdventBonusDrops("g", adventNow.Add(2*time.Hour))
+	require.NoError(t, err)
+	require.Len(t, drops, 1, "guild sweep keeps unexpired drops")
+	require.Equal(t, id, drops[0].ID)
 	require.Equal(t, "msg", drops[0].MessageID)
+	o, _, _ := db.GetAdventBonusDrop(other)
+	require.True(t, o.Active)
+	drops, err = db.ExpireAdventBonusDrops("", adventNow.Add(2*time.Hour))
+	require.NoError(t, err)
+	require.Empty(t, drops)
 	d, _, _ := db.GetAdventBonusDrop(id)
 	require.False(t, d.Active)
 }
@@ -294,4 +324,19 @@ func TestAdvent_Reset(t *testing.T) {
 	users, err := db.ListAdventUsers("g")
 	require.NoError(t, err)
 	require.Empty(t, users)
+}
+
+func TestAdvent_MigrateAddsLaterColumns(t *testing.T) {
+	db := newAdventDB(t)
+	for _, c := range []string{"advent_trades DROP COLUMN collection", "advent_state DROP COLUMN prev_log_day"} {
+		_, err := db.conn.Exec(`ALTER TABLE ` + c)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.migrateAdvent())
+	for _, c := range [][2]string{{"advent_trades", "collection"}, {"advent_state", "prev_log_day"}} {
+		ok, err := tableHasColumn(db.conn, c[0], c[1])
+		require.NoError(t, err)
+		require.True(t, ok, c[1])
+	}
+	require.NoError(t, db.migrateAdvent(), "idempotent")
 }

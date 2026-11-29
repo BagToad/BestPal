@@ -291,10 +291,14 @@ func (m *Module) handleDropBonus(s *discordgo.Session, i *discordgo.InteractionC
 		GuildID: i.GuildID, ChannelID: channelID, RoleID: roleID, Label: label,
 		CreatedBy: invokerID(i), Active: true, ExpiresAt: expires,
 	}
+	edit, ok := m.deferEphemeral(s, i)
+	if !ok {
+		return
+	}
 	id, err := m.store.CreateAdventBonusDrop(d, now)
 	if err != nil {
 		m.config.Logger.Errorf("advent: failed to create drop: %v", err)
-		m.respondEphemeral(s, i, "❌ Failed to create the drop.")
+		edit("❌ Failed to create the drop.")
 		return
 	}
 	d.ID = id
@@ -306,13 +310,13 @@ func (m *Module) handleDropBonus(s *discordgo.Session, i *discordgo.InteractionC
 	if err != nil {
 		m.config.Logger.Errorf("advent: failed to post drop: %v", err)
 		_ = m.store.DeleteAdventBonusDrop(id)
-		m.respondEphemeral(s, i, fmt.Sprintf("❌ Couldn't post in <#%s>. Check my permissions there.", channelID))
+		edit(fmt.Sprintf("❌ Couldn't post in <#%s>. Check my permissions there.", channelID))
 		return
 	}
 	if err := m.store.SetAdventBonusDropMessage(id, msg.ID); err != nil {
 		m.config.Logger.Errorf("advent: failed to save drop message: %v", err)
 	}
-	m.respondEphemeral(s, i, fmt.Sprintf("✅ Bonus door drop posted in <#%s>, claimable until <t:%d:f>.", channelID, expires.Unix()))
+	edit(fmt.Sprintf("✅ Bonus door drop posted in <#%s>, claimable until <t:%d:f>.", channelID, expires.Unix()))
 }
 
 func dropEmbed(d database.AdventBonusDrop, adventChannel string) *discordgo.MessageEmbed {
@@ -540,18 +544,19 @@ func (m *Module) handleReset(s *discordgo.Session, i *discordgo.InteractionCreat
 	st, _ := m.store.GetAdventState(i.GuildID)
 	err := m.store.ResetAdvent(i.GuildID, collection)
 	m.dirty = false
+	m.stalePanelChannel = ""
 	m.panelMu.Unlock()
 	if err != nil {
 		m.config.Logger.Errorf("advent: reset failed: %v", err)
 		m.respondEphemeral(s, i, "❌ Failed to reset.")
 		return
 	}
+	m.respondEphemeral(s, i, fmt.Sprintf("🧹 Wiped all Advent Calendar data and **%s** items. Run `/advent-admin setup-panel` to start fresh.", collection))
 	if st.ChannelID != "" && st.PanelMessageID != "" {
 		if err := m.ops.DeleteMessage(s, st.ChannelID, st.PanelMessageID); err != nil {
 			m.config.Logger.Warnf("advent: failed to delete panel on reset: %v", err)
 		}
 	}
-	m.respondEphemeral(s, i, fmt.Sprintf("🧹 Wiped all Advent Calendar data and **%s** items. Run `/advent-admin setup-panel` to start fresh.", collection))
 }
 
 // OnGuildMemberRemove cancels a departing member's pending trades.

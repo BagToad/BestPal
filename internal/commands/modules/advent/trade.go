@@ -260,7 +260,7 @@ func (m *Module) handleTrade(s *discordgo.Session, i *discordgo.InteractionCreat
 	}
 	t := database.AdventTrade{
 		GuildID: i.GuildID, ChannelID: i.ChannelID, ProposerID: proposerID, TargetID: target.ID,
-		Give: tradeLines(offer.Give), Want: tradeLines(offer.Want),
+		Give: tradeLines(offer.Give), Want: tradeLines(offer.Want), Collection: collection,
 		Status: database.AdventTradePending, CreatedAt: now, ExpiresAt: expires,
 	}
 	id, err := m.store.CreateAdventTrade(t)
@@ -415,8 +415,15 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 			return
 		}
 	}
+	if fromCard && t.MessageID == "" && i.Message != nil {
+		// The card ID is saved after posting; backfill it if that failed.
+		t.ChannelID, t.MessageID = i.ChannelID, i.Message.ID
+		if err := m.store.SetAdventTradeMessage(t.ID, t.ChannelID, t.MessageID); err != nil {
+			m.config.Logger.Warnf("advent: failed to backfill trade card %d: %v", t.ID, err)
+		}
+	}
 	if t.Status != database.AdventTradePending {
-		m.respondTradeResolved(s, i, t, fromCard, nil, "ℹ️ This trade is already "+t.Status+".")
+		m.respondAlreadyResolved(s, i, fromCard, t.Status)
 		return
 	}
 
@@ -438,7 +445,7 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 			t = t2
 		}
 		if !ok {
-			m.respondTradeResolved(s, i, t, true, nil, "ℹ️ This trade is already "+t.Status+".")
+			m.respondAlreadyResolved(s, i, true, t.Status)
 			return
 		}
 		m.respondTradeResolved(s, i, t, true, nil, "")
@@ -450,36 +457,38 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 		return
 	}
 	collection := m.config.ForGuild(i.GuildID).GetAdventCollectionName()
+	// A plain accept must not break the target's set; the check runs inside
+	// the trade transaction so a concurrent trade can't slip past it.
+	var guard func(proposer, target Holdings) bool
 	if action == tradeAcceptPfx {
-		th, err := m.store.AdventUserHoldings(i.GuildID, t.TargetID, collection)
-		if err != nil {
-			m.config.Logger.Errorf("advent: failed to load holdings: %v", err)
-			m.respondEphemeral(s, i, "❌ Failed to load holdings.")
-			return
-		}
-		after := applyItems(applyItems(th, expandLines(t.Want), -1), expandLines(t.Give), 1)
-		if broken := losses(setChanges(th, after)); len(broken) > 0 {
-			var lines []string
-			var lost int64
-			for _, c := range broken {
-				lines = append(lines, fmt.Sprintf("**%s** (%s)", c.Set.Name, pluralPts(c.PointDelta())))
-				lost += c.PointDelta()
-			}
-			m.respondEphemeral(s, i,
-				fmt.Sprintf("⚠️ Accepting this trade will break your %s, for %s total. Still want to do it?", strings.Join(lines, ", "), pluralPts(lost)),
-				discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-					discordgo.Button{Label: "Confirm Trade Anyway", Style: discordgo.DangerButton, CustomID: tradeConfirmPfx + raw},
-				}})
-			return
+		guard = func(_, target Holdings) bool {
+			return len(acceptLosses(t, target)) == 0
 		}
 	}
-
 	m.tradeMu.Lock()
-	res, err := m.store.AcceptAdventTrade(id, collection, m.now())
+	res, err := m.store.AcceptAdventTrade(id, collection, m.now(), guard)
 	m.tradeMu.Unlock()
 	if err != nil {
 		m.config.Logger.Errorf("advent: failed to accept trade %d: %v", id, err)
 		m.respondEphemeral(s, i, "❌ Failed to complete the trade.")
+		return
+	}
+	switch res.Status {
+	case database.AdventAcceptNeedsConfirm:
+		var lines []string
+		var lost int64
+		for _, c := range acceptLosses(t, res.TargetBefore) {
+			lines = append(lines, fmt.Sprintf("**%s** (%s)", c.Set.Name, pluralPts(c.PointDelta())))
+			lost += c.PointDelta()
+		}
+		m.respondEphemeral(s, i,
+			fmt.Sprintf("⚠️ Accepting this trade will break your %s, for %s total. Still want to do it?", strings.Join(lines, ", "), pluralPts(lost)),
+			discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+				discordgo.Button{Label: "Confirm Trade Anyway", Style: discordgo.DangerButton, CustomID: tradeConfirmPfx + raw},
+			}})
+		return
+	case database.AdventAcceptNotPending:
+		m.respondAlreadyResolved(s, i, fromCard, res.Trade.Status)
 		return
 	}
 	var notes []string
@@ -492,18 +501,39 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 		notes = append(notes, tradeNotes(t.TargetID, res.TargetBefore, tAfter)...)
 		m.markDirty()
 		reply = "✅ Trade complete!"
-	case database.AdventAcceptNotPending:
-		reply = "ℹ️ This trade is already " + res.Trade.Status + "."
 	case database.AdventAcceptExpired:
 		reply = "⌛ This trade expired."
 	case database.AdventAcceptInsufficient:
 		reply = "⚠️ Someone no longer has the items, so the trade failed."
 	}
 	t = res.Trade
-	if fromCard && res.Status != database.AdventAcceptNotPending {
+	if fromCard {
 		reply = ""
 	}
 	m.respondTradeResolved(s, i, t, fromCard, notes, reply)
+}
+
+// acceptLosses lists the target's sets the trade would break, given their
+// holdings.
+func acceptLosses(t database.AdventTrade, target Holdings) []SetChange {
+	after := applyItems(applyItems(target, expandLines(t.Want), -1), expandLines(t.Give), 1)
+	return losses(setChanges(target, after))
+}
+
+// respondAlreadyResolved answers a click on a trade that was resolved
+// earlier, leaving the card (and its notes) alone.
+func (m *Module) respondAlreadyResolved(s *discordgo.Session, i *discordgo.InteractionCreate, fromCard bool, status string) {
+	msg := "ℹ️ This trade is already " + status + "."
+	if fromCard {
+		m.respondEphemeral(s, i, msg)
+		return
+	}
+	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{Content: msg, Components: []discordgo.MessageComponent{}},
+	}); err != nil {
+		m.config.Logger.Errorf("advent: failed to update confirm prompt: %v", err)
+	}
 }
 
 // tradeNotes lists set completions and breaks a trade caused for one player.
@@ -537,20 +567,21 @@ func (m *Module) respondTradeResolved(s *discordgo.Session, i *discordgo.Interac
 		}
 		return
 	}
-	m.editTradeCard(s, t, embed)
+	// Acknowledge first so the card edit can't push past Discord's deadline.
 	if fromCard {
 		m.respondEphemeral(s, i, reply)
-		return
+	} else {
+		if reply == "" {
+			reply = "Done."
+		}
+		if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseUpdateMessage,
+			Data: &discordgo.InteractionResponseData{Content: reply, Components: []discordgo.MessageComponent{}},
+		}); err != nil {
+			m.config.Logger.Errorf("advent: failed to update confirm prompt: %v", err)
+		}
 	}
-	if reply == "" {
-		reply = "Done."
-	}
-	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseUpdateMessage,
-		Data: &discordgo.InteractionResponseData{Content: reply, Components: []discordgo.MessageComponent{}},
-	}); err != nil {
-		m.config.Logger.Errorf("advent: failed to update confirm prompt: %v", err)
-	}
+	m.editTradeCard(s, t, embed)
 }
 
 // updateTradeCard edits a card after a background resolution (expiry,

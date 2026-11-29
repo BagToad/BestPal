@@ -88,6 +88,9 @@ type Module struct {
 	// dirty marks the panel image stale; lastUpload throttles re-renders.
 	dirty      bool
 	lastUpload time.Time
+	// stalePanelChannel is where the last panel still sits after a failed
+	// repost; the next refresh retries the repost and removes it from there.
+	stalePanelChannel string
 	// tradeMu serializes trade resolution so a card is only updated once.
 	tradeMu sync.Mutex
 }
@@ -126,28 +129,31 @@ type schedule struct {
 // day offset.
 func scheduleFor(gc *config.GuildConfig, offsetDays int) schedule {
 	start := gc.GetAdventStartDate()
-	loc := gc.GetAdventResetLocation()
-	day1 := time.Date(start.Year(), start.Month(), start.Day(), gc.GetAdventResetHour(), 0, 0, 0, loc)
-	day1 = day1.Add(-time.Duration(offsetDays) * day)
-	total := gc.GetAdventTotalDays()
-	return schedule{
-		day1:     day1,
-		total:    total,
-		freezeAt: day1.Add(time.Duration(total)*day + time.Duration(gc.GetAdventPostTradeHours())*time.Hour),
-	}
+	day1 := time.Date(start.Year(), start.Month(), start.Day()-offsetDays, gc.GetAdventResetHour(), 0, 0, 0, gc.GetAdventResetLocation())
+	sc := schedule{day1: day1, total: gc.GetAdventTotalDays()}
+	sc.freezeAt = sc.dayStart(sc.total + 1).Add(time.Duration(gc.GetAdventPostTradeHours()) * time.Hour)
+	return sc
 }
 
 // day returns the calendar day at now: 0 before Day 1, and past total after
-// the final day.
+// the final day. Days roll over at the reset hour on local calendar dates, so
+// a DST change doesn't shift later resets.
 func (sc schedule) day(now time.Time) int {
 	if now.Before(sc.day1) {
 		return 0
 	}
-	return int(now.Sub(sc.day1)/day) + 1
+	d := int(now.Sub(sc.day1)/day) + 1
+	for d > 1 && now.Before(sc.dayStart(d)) {
+		d--
+	}
+	for !now.Before(sc.dayStart(d + 1)) {
+		d++
+	}
+	return d
 }
 
 func (sc schedule) dayStart(d int) time.Time {
-	return sc.day1.Add(time.Duration(d-1) * day)
+	return time.Date(sc.day1.Year(), sc.day1.Month(), sc.day1.Day()+d-1, sc.day1.Hour(), 0, 0, 0, sc.day1.Location())
 }
 
 func (sc schedule) phase(now time.Time) phase {

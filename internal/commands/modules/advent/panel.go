@@ -2,6 +2,7 @@ package advent
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -83,7 +84,7 @@ func (m *Module) refreshLog(s *discordgo.Session, guildID string) {
 
 // ensureCurrent brings the channel up to date: daily rollover, pending log
 // lines, freeze/unfreeze, and the panel image. It does nothing until
-// setup-panel has posted a panel. forceRepost re-anchors everything.
+// setup-panel has run. forceRepost re-anchors everything.
 func (m *Module) ensureCurrent(s *discordgo.Session, guildID string, forceRepost bool) error {
 	if s == nil || m.store == nil || guildID == "" {
 		return nil
@@ -98,7 +99,7 @@ func (m *Module) ensureCurrent(s *discordgo.Session, guildID string, forceRepost
 	if !gc.GetAdventEnabled() && !forceRepost {
 		return nil
 	}
-	if st.PanelMessageID == "" && !forceRepost {
+	if st.ChannelID == "" && !forceRepost {
 		return nil
 	}
 	channelID := gc.GetAdventChannelID()
@@ -110,7 +111,11 @@ func (m *Module) ensureCurrent(s *discordgo.Session, guildID string, forceRepost
 	logDay := sc.logDay(now)
 	prevChannel := st.ChannelID
 	channelChanged := prevChannel != "" && prevChannel != channelID
-	repost := forceRepost || channelChanged
+	panelChannel := prevChannel
+	if m.stalePanelChannel != "" {
+		panelChannel = m.stalePanelChannel
+	}
+	repost := forceRepost || channelChanged || st.PanelMessageID == "" || m.stalePanelChannel != ""
 	st.ChannelID = channelID
 
 	if ph == PhaseFrozen && !st.Frozen {
@@ -126,13 +131,34 @@ func (m *Module) ensureCurrent(s *discordgo.Session, guildID string, forceRepost
 		st.Frozen = false
 	}
 
-	// Daily rollover: a fresh log message for the new day, panel below it.
-	// A moved channel gets a fresh copy of the current log part.
+	// Daily rollover: finish the old day's log, then a fresh log message for
+	// the new day with the panel below it. A moved channel or a re-anchor
+	// gets a fresh copy of the current log part.
 	rewriteLog := false
-	if logDay >= 1 && (logDay != st.LogDay || st.LogMessageID == "" || channelChanged) {
+	if channelChanged {
+		st.PrevLogMessageID = ""
+	} else if logDay >= 1 && logDay != st.LogDay && st.LogDay >= 1 && st.LogMessageID != "" {
+		st.PrevLogDay, st.PrevLogPart, st.PrevLogMessageID = st.LogDay, st.LogPart, st.LogMessageID
+	}
+	// Lines can land on the previous day's log just after a rollover.
+	if st.PrevLogMessageID != "" && st.PrevLogDay != logDay {
+		prev := database.AdventState{GuildID: st.GuildID, ChannelID: st.ChannelID,
+			LogDay: st.PrevLogDay, LogPart: st.PrevLogPart, LogMessageID: st.PrevLogMessageID}
+		spilled, err := m.flushLog(s, &prev, false)
+		if err != nil {
+			m.config.Logger.Errorf("advent: failed to flush day %d log: %v", prev.LogDay, err)
+		}
+		st.PrevLogPart, st.PrevLogMessageID = prev.LogPart, prev.LogMessageID
+		repost = repost || spilled
+	}
+	if logDay >= 1 && (forceRepost || logDay != st.LogDay || st.LogMessageID == "" || channelChanged) {
 		part := 1
 		if logDay == st.LogDay && st.LogPart > 0 {
 			part = st.LogPart
+		}
+		oldLog := ""
+		if forceRepost && !channelChanged && logDay == st.LogDay {
+			oldLog = st.LogMessageID
 		}
 		msg, err := m.ops.SendMessage(s, channelID, &discordgo.MessageSend{
 			Embeds:          []*discordgo.MessageEmbed{logEmbed(logDay, part, nil)},
@@ -140,6 +166,11 @@ func (m *Module) ensureCurrent(s *discordgo.Session, guildID string, forceRepost
 		})
 		if err != nil {
 			return fmt.Errorf("post activity log: %w", err)
+		}
+		if oldLog != "" {
+			if err := m.ops.DeleteMessage(s, channelID, oldLog); err != nil {
+				m.config.Logger.Warnf("advent: failed to delete old activity log: %v", err)
+			}
 		}
 		rewriteLog = logDay == st.LogDay
 		st.LogDay, st.LogPart, st.LogMessageID = logDay, part, msg.ID
@@ -157,7 +188,7 @@ func (m *Module) ensureCurrent(s *discordgo.Session, guildID string, forceRepost
 	key := renderKey(ph, logDay, sc.total)
 	needImage := repost || key != st.LastRenderedDay || (m.dirty && now.Sub(m.lastUpload) >= imageThrottle)
 	if needImage {
-		if err := m.postPanel(s, &st, prevChannel, sc, ph, now, repost); err != nil {
+		if err := m.postPanel(s, &st, panelChannel, sc, ph, now, repost); err != nil {
 			_ = m.store.SaveAdventState(st)
 			return err
 		}
@@ -196,12 +227,25 @@ func (m *Module) flushLog(s *discordgo.Session, st *database.AdventState, rewrit
 			return nil
 		}
 		rewrite = false
+		embed := logEmbed(st.LogDay, st.LogPart, current)
 		if err := m.ops.EditMessage(s, &discordgo.MessageEdit{
 			Channel: st.ChannelID, ID: st.LogMessageID,
-			Embeds:          &[]*discordgo.MessageEmbed{logEmbed(st.LogDay, st.LogPart, current)},
+			Embeds:          &[]*discordgo.MessageEmbed{embed},
 			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		}); err != nil {
-			return err
+			if !isUnknownMessage(err) {
+				return err
+			}
+			// Someone deleted the log message: post a replacement.
+			msg, err := m.ops.SendMessage(s, st.ChannelID, &discordgo.MessageSend{
+				Embeds:          []*discordgo.MessageEmbed{embed},
+				AllowedMentions: &discordgo.MessageAllowedMentions{},
+			})
+			if err != nil {
+				return err
+			}
+			st.LogMessageID = msg.ID
+			spilled = true
 		}
 		if len(batch) == 0 {
 			return nil
@@ -233,6 +277,11 @@ func (m *Module) flushLog(s *discordgo.Session, st *database.AdventState, rewrit
 		batch = append(batch, e.ID)
 	}
 	return spilled, commit()
+}
+
+func isUnknownMessage(err error) bool {
+	var re *discordgo.RESTError
+	return errors.As(err, &re) && re.Message != nil && re.Message.Code == discordgo.ErrCodeUnknownMessage
 }
 
 func logLen(lines []string) int {
@@ -307,11 +356,6 @@ func (m *Module) postPanel(s *discordgo.Session, st *database.AdventState, oldCh
 		}
 		m.config.Logger.Warnf("advent: panel edit failed, reposting: %v", err)
 	}
-	if st.PanelMessageID != "" && oldChannel != "" {
-		if err := m.ops.DeleteMessage(s, oldChannel, st.PanelMessageID); err != nil {
-			m.config.Logger.Warnf("advent: failed to delete old panel: %v", err)
-		}
-	}
 	msg, err := m.ops.SendMessage(s, st.ChannelID, &discordgo.MessageSend{
 		Embeds:          []*discordgo.MessageEmbed{embed},
 		Components:      components,
@@ -319,9 +363,18 @@ func (m *Module) postPanel(s *discordgo.Session, st *database.AdventState, oldCh
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	})
 	if err != nil {
-		st.PanelMessageID = ""
+		// Keep the old panel (and its button) until a repost succeeds.
+		if st.PanelMessageID != "" {
+			m.stalePanelChannel = cmp.Or(oldChannel, st.ChannelID)
+		}
 		return fmt.Errorf("post panel: %w", err)
 	}
+	if st.PanelMessageID != "" {
+		if err := m.ops.DeleteMessage(s, cmp.Or(oldChannel, st.ChannelID), st.PanelMessageID); err != nil {
+			m.config.Logger.Warnf("advent: failed to delete old panel: %v", err)
+		}
+	}
+	m.stalePanelChannel = ""
 	st.PanelMessageID = msg.ID
 	return nil
 }

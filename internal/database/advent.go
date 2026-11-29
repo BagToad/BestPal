@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS advent_state (
 	last_rendered_day INTEGER NOT NULL DEFAULT 0,
 	frozen            BOOLEAN NOT NULL DEFAULT 0,
 	day_offset        INTEGER NOT NULL DEFAULT 0,
+	prev_log_message_id TEXT NOT NULL DEFAULT '',
+	prev_log_day        INTEGER NOT NULL DEFAULT 0,
+	prev_log_part       INTEGER NOT NULL DEFAULT 1,
 	updated_at        DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -65,6 +68,7 @@ CREATE TABLE IF NOT EXISTS advent_trades (
 	target_id   TEXT NOT NULL,
 	give_json   TEXT NOT NULL,
 	want_json   TEXT NOT NULL,
+	collection  TEXT NOT NULL DEFAULT '',
 	status      TEXT NOT NULL DEFAULT 'pending',
 	created_at  INTEGER NOT NULL,
 	expires_at  INTEGER NOT NULL,
@@ -108,15 +112,22 @@ type AdventState struct {
 	LastRenderedDay int
 	Frozen          bool
 	DayOffset       int
+	// The previous day's last log message, kept so lines that land just
+	// after a rollover still reach it.
+	PrevLogMessageID string
+	PrevLogDay       int
+	PrevLogPart      int
 }
 
 // GetAdventState returns a guild's state, or a fresh one when none is stored.
 func (db *DB) GetAdventState(guildID string) (AdventState, error) {
 	st := AdventState{GuildID: guildID, LogPart: 1}
 	err := db.conn.QueryRow(
-		`SELECT channel_id, panel_message_id, log_message_id, log_day, log_part, last_rendered_day, frozen, day_offset
+		`SELECT channel_id, panel_message_id, log_message_id, log_day, log_part, last_rendered_day, frozen, day_offset,
+			prev_log_message_id, prev_log_day, prev_log_part
 		 FROM advent_state WHERE guild_id = ?`, guildID,
-	).Scan(&st.ChannelID, &st.PanelMessageID, &st.LogMessageID, &st.LogDay, &st.LogPart, &st.LastRenderedDay, &st.Frozen, &st.DayOffset)
+	).Scan(&st.ChannelID, &st.PanelMessageID, &st.LogMessageID, &st.LogDay, &st.LogPart, &st.LastRenderedDay, &st.Frozen, &st.DayOffset,
+		&st.PrevLogMessageID, &st.PrevLogDay, &st.PrevLogPart)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, nil
 	}
@@ -129,8 +140,9 @@ func (db *DB) GetAdventState(guildID string) (AdventState, error) {
 // SaveAdventState stores a guild's state.
 func (db *DB) SaveAdventState(st AdventState) error {
 	if _, err := db.conn.Exec(
-		`INSERT INTO advent_state (guild_id, channel_id, panel_message_id, log_message_id, log_day, log_part, last_rendered_day, frozen, day_offset, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		`INSERT INTO advent_state (guild_id, channel_id, panel_message_id, log_message_id, log_day, log_part, last_rendered_day, frozen, day_offset,
+			prev_log_message_id, prev_log_day, prev_log_part, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 		 ON CONFLICT (guild_id) DO UPDATE SET
 			channel_id = excluded.channel_id,
 			panel_message_id = excluded.panel_message_id,
@@ -140,8 +152,12 @@ func (db *DB) SaveAdventState(st AdventState) error {
 			last_rendered_day = excluded.last_rendered_day,
 			frozen = excluded.frozen,
 			day_offset = excluded.day_offset,
+			prev_log_message_id = excluded.prev_log_message_id,
+			prev_log_day = excluded.prev_log_day,
+			prev_log_part = excluded.prev_log_part,
 			updated_at = CURRENT_TIMESTAMP`,
 		st.GuildID, st.ChannelID, st.PanelMessageID, st.LogMessageID, st.LogDay, st.LogPart, st.LastRenderedDay, st.Frozen, st.DayOffset,
+		st.PrevLogMessageID, st.PrevLogDay, st.PrevLogPart,
 	); err != nil {
 		return fmt.Errorf("failed to save advent state: %w", err)
 	}
@@ -533,18 +549,20 @@ type AdventTrade struct {
 	TargetID   string
 	Give       []AdventTradeItem
 	Want       []AdventTradeItem
+	// Collection is the score collection the offer was made in.
+	Collection string
 	Status     string
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
 }
 
-const adventTradeColumns = `id, guild_id, channel_id, message_id, proposer_id, target_id, give_json, want_json, status, created_at, expires_at`
+const adventTradeColumns = `id, guild_id, channel_id, message_id, proposer_id, target_id, give_json, want_json, collection, status, created_at, expires_at`
 
 func scanAdventTrade(sc interface{ Scan(...any) error }) (AdventTrade, error) {
 	var t AdventTrade
 	var give, want string
 	var created, expires int64
-	if err := sc.Scan(&t.ID, &t.GuildID, &t.ChannelID, &t.MessageID, &t.ProposerID, &t.TargetID, &give, &want, &t.Status, &created, &expires); err != nil {
+	if err := sc.Scan(&t.ID, &t.GuildID, &t.ChannelID, &t.MessageID, &t.ProposerID, &t.TargetID, &give, &want, &t.Collection, &t.Status, &created, &expires); err != nil {
 		return t, err
 	}
 	t.CreatedAt, t.ExpiresAt = time.Unix(created, 0), time.Unix(expires, 0)
@@ -585,9 +603,9 @@ func (db *DB) CreateAdventTrade(t AdventTrade) (int64, error) {
 		return 0, err
 	}
 	res, err := db.conn.Exec(
-		`INSERT INTO advent_trades (guild_id, channel_id, message_id, proposer_id, target_id, give_json, want_json, status, created_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-		t.GuildID, t.ChannelID, t.MessageID, t.ProposerID, t.TargetID, string(give), string(want), t.CreatedAt.Unix(), t.ExpiresAt.Unix())
+		`INSERT INTO advent_trades (guild_id, channel_id, message_id, proposer_id, target_id, give_json, want_json, collection, status, created_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+		t.GuildID, t.ChannelID, t.MessageID, t.ProposerID, t.TargetID, string(give), string(want), t.Collection, t.CreatedAt.Unix(), t.ExpiresAt.Unix())
 	if err != nil {
 		return 0, fmt.Errorf("failed to create trade: %w", err)
 	}
@@ -640,6 +658,9 @@ const (
 	// AdventAcceptInsufficient means someone no longer holds the items; the
 	// trade is now marked failed.
 	AdventAcceptInsufficient
+	// AdventAcceptNeedsConfirm means the guard refused the swap (it would
+	// break the target's set); nothing changed.
+	AdventAcceptNeedsConfirm
 )
 
 // AdventAcceptResult reports a trade acceptance, with both players'
@@ -669,8 +690,10 @@ func holdsAll(h AdventHoldings, need map[string]int64) bool {
 }
 
 // AcceptAdventTrade re-verifies both sides' holdings and swaps the items in
-// one transaction.
-func (db *DB) AcceptAdventTrade(id int64, collection string, now time.Time) (AdventAcceptResult, error) {
+// one transaction, in the collection the offer was made in (collection is
+// the fallback for offers saved without one). A non-nil guard sees both sides' current holdings and can
+// refuse the swap (AdventAcceptNeedsConfirm) without changing anything.
+func (db *DB) AcceptAdventTrade(id int64, collection string, now time.Time, guard func(proposer, target AdventHoldings) bool) (AdventAcceptResult, error) {
 	var res AdventAcceptResult
 	tx, err := db.conn.Begin()
 	if err != nil {
@@ -687,6 +710,9 @@ func (db *DB) AcceptAdventTrade(id int64, collection string, now time.Time) (Adv
 		return res, fmt.Errorf("failed to load trade: %w", err)
 	}
 	res.Trade = t
+	if t.Collection != "" {
+		collection = t.Collection
+	}
 	if t.Status != AdventTradePending {
 		res.Status = AdventAcceptNotPending
 		return res, nil
@@ -713,6 +739,10 @@ func (db *DB) AcceptAdventTrade(id int64, collection string, now time.Time) (Adv
 	}
 	if !holdsAll(res.ProposerBefore, tradeNeeds(t.Give)) || !holdsAll(res.TargetBefore, tradeNeeds(t.Want)) {
 		return finish(AdventAcceptInsufficient, AdventTradeFailed)
+	}
+	if guard != nil && !guard(res.ProposerBefore, res.TargetBefore) {
+		res.Status = AdventAcceptNeedsConfirm
+		return res, nil
 	}
 	move := func(from, to string, items []AdventTradeItem) error {
 		for _, it := range items {
@@ -925,8 +955,8 @@ func (db *DB) ExpireAdventBonusDrops(guildID string, now time.Time) ([]AdventBon
 	query := `SELECT ` + adventDropColumns + ` FROM advent_bonus_drops WHERE active = 1 AND expires_at <= ?`
 	args := []any{now.Unix()}
 	if guildID != "" {
-		query = `SELECT ` + adventDropColumns + ` FROM advent_bonus_drops WHERE active = 1 AND guild_id = ?`
-		args = []any{guildID}
+		query = `SELECT ` + adventDropColumns + ` FROM advent_bonus_drops WHERE active = 1 AND guild_id = ? AND expires_at <= ?`
+		args = []any{guildID, now.Unix()}
 	}
 	rows, err := tx.Query(query, args...)
 	if err != nil {
@@ -982,4 +1012,27 @@ func (db *DB) ResetAdvent(guildID, collection string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// migrateAdvent adds columns introduced after the advent tables first shipped.
+func (db *DB) migrateAdvent() error {
+	columns := []struct{ table, name, def string }{
+		{"advent_state", "prev_log_message_id", "TEXT NOT NULL DEFAULT ''"},
+		{"advent_state", "prev_log_day", "INTEGER NOT NULL DEFAULT 0"},
+		{"advent_state", "prev_log_part", "INTEGER NOT NULL DEFAULT 1"},
+		{"advent_trades", "collection", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, c := range columns {
+		ok, err := tableHasColumn(db.conn, c.table, c.name)
+		if err != nil {
+			return err
+		}
+		if ok {
+			continue
+		}
+		if _, err := db.conn.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.name + ` ` + c.def); err != nil {
+			return fmt.Errorf("failed to add %s.%s: %w", c.table, c.name, err)
+		}
+	}
+	return nil
 }

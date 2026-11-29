@@ -201,6 +201,25 @@ func TestSchedule(t *testing.T) {
 	assert.Equal(t, 3, shifted.day(day1), "debug offset moves the calendar forward")
 }
 
+func TestScheduleKeepsResetHourAcrossDST(t *testing.T) {
+	m, _, _ := newTestModule(t, map[string]any{
+		config.KeyAdventStartDate:     "2026-10-30",
+		config.KeyAdventTotalDays:     5,
+		config.KeyAdventResetTimezone: "America/Edmonton",
+		config.KeyAdventResetHour:     6,
+	})
+	sc := scheduleFor(m.config.ForGuild("guild1"), 0)
+	edm, err := time.LoadLocation("America/Edmonton")
+	require.NoError(t, err)
+	// DST ends 2026-11-01, so Day 4 starts 25h after Day 3.
+	day4 := time.Date(2026, 11, 2, 6, 0, 0, 0, edm)
+	assert.True(t, sc.dayStart(4).Equal(day4))
+	assert.Equal(t, 3, sc.day(day4.Add(-time.Second)))
+	assert.Equal(t, 4, sc.day(day4))
+	assert.Equal(t, 4, sc.day(day4.Add(day-time.Second)))
+	assert.Equal(t, 5, sc.day(day4.Add(day)))
+}
+
 // Doors and panel
 // -----
 
@@ -327,6 +346,123 @@ func TestLogSpillsIntoParts(t *testing.T) {
 	}
 }
 
+func TestPanelRepostRetriesAfterSendFailure(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("setup-panel")))
+	st, err := db.GetAdventState("guild1")
+	require.NoError(t, err)
+	oldPanel := st.PanelMessageID
+	require.NotEmpty(t, oldPanel)
+
+	send := m.ops.SendMessage
+	failing := true
+	m.ops.SendMessage = func(s *discordgo.Session, ch string, msg *discordgo.MessageSend) (*discordgo.Message, error) {
+		if failing && len(msg.Files) > 0 {
+			return nil, fmt.Errorf("discord 500")
+		}
+		return send(s, ch, msg)
+	}
+	// Next day's rollover posts the log but the panel repost fails.
+	m.now = func() time.Time { return testNow.Add(day) }
+	require.Error(t, m.ensureCurrent(m.session, "guild1", false))
+	st, err = db.GetAdventState("guild1")
+	require.NoError(t, err)
+	assert.Equal(t, oldPanel, st.PanelMessageID, "old panel kept until a repost works")
+	assert.NotContains(t, c.deleted, oldPanel)
+
+	failing = false
+	require.NoError(t, m.ensureCurrent(m.session, "guild1", false))
+	st, err = db.GetAdventState("guild1")
+	require.NoError(t, err)
+	assert.NotEqual(t, oldPanel, st.PanelMessageID)
+	assert.Contains(t, c.deleted, oldPanel, "retry reposts below the log")
+	assert.Equal(t, "advchan", c.sentTo[len(c.sentTo)-1])
+}
+
+func TestDeletedLogMessageIsReplaced(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("setup-panel")))
+	st, err := db.GetAdventState("guild1")
+	require.NoError(t, err)
+	deadLog := st.LogMessageID
+	edit := m.ops.EditMessage
+	m.ops.EditMessage = func(s *discordgo.Session, e *discordgo.MessageEdit) error {
+		if e.ID == deadLog {
+			return &discordgo.RESTError{Message: &discordgo.APIErrorMessage{Code: discordgo.ErrCodeUnknownMessage}}
+		}
+		return edit(s, e)
+	}
+	panels := len(c.sent)
+	m.HandleComponent(m.session, click(openDoorID, "alice"))
+	st, err = db.GetAdventState("guild1")
+	require.NoError(t, err)
+	assert.NotEqual(t, deadLog, st.LogMessageID)
+	require.Greater(t, len(c.sent), panels+1, "replacement log plus a reposted panel")
+	assert.Contains(t, c.sent[panels].Embeds[0].Description, "<@alice>")
+	entries, err := db.AdventLogEntries("guild1", 5)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.NotZero(t, entries[0].Part)
+}
+
+func TestSetupPanelReanchorsLog(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("setup-panel")))
+	m.HandleComponent(m.session, click(openDoorID, "alice"))
+	st, err := db.GetAdventState("guild1")
+	require.NoError(t, err)
+	oldLog := st.LogMessageID
+
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("setup-panel")))
+	st, err = db.GetAdventState("guild1")
+	require.NoError(t, err)
+	assert.NotEqual(t, oldLog, st.LogMessageID)
+	assert.Contains(t, c.deleted, oldLog)
+	last := c.edits[len(c.edits)-1]
+	require.NotNil(t, last.Embeds)
+	assert.Contains(t, (*last.Embeds)[0].Description, "<@alice>", "the re-anchored log keeps today's lines")
+}
+
+func TestRolloverFlushesPreviousDay(t *testing.T) {
+	m, c, db := newTestModule(t, nil)
+	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("setup-panel")))
+	st, err := db.GetAdventState("guild1")
+	require.NoError(t, err)
+	day5Log := st.LogMessageID
+	// A line recorded on Day 5 that never got flushed before midnight.
+	_, err = db.OpenAdventDoor(database.AdventOpenRequest{
+		GuildID: "guild1", UserID: "late", Collection: config.AdventDefaultCollection,
+		Days: []int{5}, LogDay: 5, Now: testNow,
+		Roll: func(database.AdventDoor, database.AdventHoldings) (database.AdventPack, error) {
+			return database.AdventPack{Items: []string{"Candy Cane"}, LogText: "late line"}, nil
+		},
+	})
+	require.NoError(t, err)
+	m.now = func() time.Time { return testNow.Add(day) }
+	require.NoError(t, m.ensureCurrent(m.session, "guild1", false))
+	flushed := func(text string) bool {
+		for _, e := range c.edits {
+			if e.ID == day5Log && e.Embeds != nil && strings.Contains((*e.Embeds)[0].Description, text) {
+				return true
+			}
+		}
+		return false
+	}
+	assert.True(t, flushed("late line"))
+
+	// A Day 5 line committed after the rollover still reaches Day 5's log.
+	_, err = db.OpenAdventDoor(database.AdventOpenRequest{
+		GuildID: "guild1", UserID: "later", Collection: config.AdventDefaultCollection,
+		Days: []int{5}, LogDay: 5, Now: testNow,
+		Roll: func(database.AdventDoor, database.AdventHoldings) (database.AdventPack, error) {
+			return database.AdventPack{Items: []string{"Eggnog"}, LogText: "even later line"}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, m.ensureCurrent(m.session, "guild1", false))
+	assert.True(t, flushed("even later line"))
+}
+
 func TestFreezeRemovesButtonAndExpiresTrades(t *testing.T) {
 	m, c, db := newTestModule(t, map[string]any{config.KeyAdventTotalDays: 5, config.KeyAdventPostTradeHours: 12})
 	m.handleAdmin(m.session, command("advent-admin", "admin", discordgo.PermissionAdministrator, subcommand("setup-panel")))
@@ -420,14 +556,21 @@ func TestTradeAcceptAndConfirm(t *testing.T) {
 	assert.Contains(t, (*cardEdit.Embeds)[0].Description, "<@bob> broke **Holiday Candies**")
 	assert.Empty(t, *cardEdit.Components)
 
+	tr, _, err := db.GetAdventTrade(1)
+	require.NoError(t, err)
+	assert.Equal(t, config.AdventDefaultCollection, tr.Collection, "offers remember their collection")
 	assert.EqualValues(t, 1, holdings(t, db, "alice")[itemKey("Candy Cane")])
 	assert.EqualValues(t, 1, holdings(t, db, "alice")[itemKey("Ribbon Candy")])
 	assert.EqualValues(t, 2, holdings(t, db, "bob")[itemKey("Candy Cane")])
 	assert.EqualValues(t, 1, holdings(t, db, "bob")[itemKey("Eggnog")])
 
-	// Clicking again reports it's resolved.
+	// Clicking again reports it's resolved without wiping the card's notes.
+	edits := len(c.edits)
 	m.HandleComponent(m.session, click(confirm, "bob"))
 	assert.Contains(t, lastResponse(t, c).Data.Content, "already accepted")
+	m.HandleComponent(m.session, click(accept, "bob"))
+	assert.Contains(t, lastResponse(t, c).Data.Content, "already accepted")
+	assert.Len(t, c.edits, edits, "resolved card left alone")
 }
 
 func TestTradeOneClickAndDoubleSpend(t *testing.T) {

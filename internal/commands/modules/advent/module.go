@@ -397,24 +397,7 @@ func (m *Module) handleOpenDoor(s *discordgo.Session, i *discordgo.InteractionCr
 		return
 	}
 
-	collection := gc.GetAdventCollectionName()
-	today := sc.day(now)
-	perDoor := gc.GetAdventItemsPerDoor()
-	var roll Roll
-	res, err := m.store.OpenAdventDoor(database.AdventOpenRequest{
-		GuildID: i.GuildID, UserID: userID, Collection: collection,
-		Days: sc.openDays(now), AllowBonus: true, LogDay: sc.logDay(now), Now: now,
-		Roll: func(door database.AdventDoor, before database.AdventHoldings) (database.AdventPack, error) {
-			roll = rollPack(perDoor, m.randFloat, m.randN)
-			pack := database.AdventPack{BonusDoor: roll.BonusDoor}
-			for _, it := range roll.Items {
-				pack.Items = append(pack.Items, it.Name)
-			}
-			after := applyItems(before, pack.Items, 1)
-			pack.LogText = logLine(now, userID, door, today, roll, gains(setChanges(before, after)))
-			return pack, nil
-		},
-	})
+	res, roll, err := m.openDoor(i.GuildID, userID, gc, sc, now, sc.openDays(now))
 	if err != nil {
 		m.config.Logger.Errorf("advent: door open failed for %s: %v", userID, err)
 		m.respondEphemeral(s, i, "❌ Failed to open the door. Please try again.")
@@ -428,7 +411,33 @@ func (m *Module) handleOpenDoor(s *discordgo.Session, i *discordgo.InteractionCr
 		}
 		return
 	}
+	m.revealDoor(s, i, res, roll, sc.day(now))
+}
 
+// openDoor opens the first unopened door in days, else a queued bonus door.
+func (m *Module) openDoor(guildID, userID string, gc *config.GuildConfig, sc schedule, now time.Time, days []int) (database.AdventOpenResult, Roll, error) {
+	today := sc.day(now)
+	perDoor := gc.GetAdventItemsPerDoor()
+	var roll Roll
+	res, err := m.store.OpenAdventDoor(database.AdventOpenRequest{
+		GuildID: guildID, UserID: userID, Collection: gc.GetAdventCollectionName(),
+		Days: days, AllowBonus: true, LogDay: sc.logDay(now), Now: now,
+		Roll: func(door database.AdventDoor, before database.AdventHoldings) (database.AdventPack, error) {
+			roll = rollPack(perDoor, m.randFloat, m.randN)
+			pack := database.AdventPack{BonusDoor: roll.BonusDoor}
+			for _, it := range roll.Items {
+				pack.Items = append(pack.Items, it.Name)
+			}
+			after := applyItems(before, pack.Items, 1)
+			pack.LogText = logLine(now, userID, door, today, roll, gains(setChanges(before, after)))
+			return pack, nil
+		},
+	})
+	return res, roll, err
+}
+
+// revealDoor sends the clicker their pack and refreshes the public log.
+func (m *Module) revealDoor(s *discordgo.Session, i *discordgo.InteractionCreate, res database.AdventOpenResult, roll Roll, today int) {
 	after := applyItems(res.Before, res.Pack.Items, 1)
 	m.respondEphemeral(s, i, revealMessage(res, roll, today, res.Before, after))
 	m.markDirty()

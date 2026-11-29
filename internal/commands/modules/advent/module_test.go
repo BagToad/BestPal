@@ -685,12 +685,13 @@ func TestGrantAndBonusDrop(t *testing.T) {
 	ci := click(cid, "u1")
 	ci.Member.Roles = []string{"r"}
 	m.HandleComponent(m.session, ci)
-	assert.Contains(t, lastResponse(t, c).Data.Content, "Bonus door added! Head to <#advchan>")
+	assert.Contains(t, lastResponse(t, c).Data.Content, "You opened a **Bonus Door**", "claiming opens the door right away")
 	m.HandleComponent(m.session, ci)
 	assert.Contains(t, lastResponse(t, c).Data.Content, "already claimed")
 	u, err = db.GetAdventUser("guild1", "u1")
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, u.BonusDoorsAvailable)
+	assert.EqualValues(t, 1, u.BonusDoorsOpened)
+	assert.EqualValues(t, 0, u.DoorsOpened-u.BonusDoorsOpened, "no daily door was used")
 
 	// The sweep removes the button once it expires.
 	now := testNow.Add(time.Hour)

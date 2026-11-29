@@ -398,15 +398,23 @@ func (m *Module) handleBonusClaim(s *discordgo.Session, i *discordgo.Interaction
 		m.respondEphemeral(s, i, "❌ Failed to claim. Please try again.")
 		return
 	}
-	where := "the calendar"
-	if ch := gc.GetAdventChannelID(); ch != "" {
-		where = "<#" + ch + ">"
-	}
 	switch status {
 	case database.AdventClaimDone:
-		m.respondEphemeral(s, i, fmt.Sprintf("🎁 Bonus door added! Head to %s and click **Open Door**.", where))
+		// The claim queued a bonus door; open it right away. Before Day 1 (or
+		// if the open fails) it stays queued for the calendar's Open Door.
+		if sc.phase(now) == PhasePre {
+			m.respondEphemeral(s, i, fmt.Sprintf("🎁 Bonus door saved! You can open it once Day 1 starts <t:%d:R>.", sc.day1.Unix()))
+			return
+		}
+		res, roll, err := m.openDoor(i.GuildID, i.Member.User.ID, gc, sc, now, nil)
+		if err != nil || res.Door.Kind != database.AdventDoorBonus {
+			m.config.Logger.Errorf("advent: drop door open failed for %s: %v", i.Member.User.ID, err)
+			m.respondEphemeral(s, i, "🎁 Bonus door claimed, but it couldn't be opened just now. It's waiting for you under **Open Door** on the calendar.")
+			return
+		}
+		m.revealDoor(s, i, res, roll, sc.day(now))
 	case database.AdventClaimAlready:
-		m.respondEphemeral(s, i, "ℹ️ You already claimed this one. Open it from "+where+".")
+		m.respondEphemeral(s, i, "ℹ️ You already claimed this one.")
 	default:
 		m.respondEphemeral(s, i, "⌛ This drop has closed.")
 		if d.Active {

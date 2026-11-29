@@ -645,7 +645,7 @@ func legendText() string {
 		}
 		fmt.Fprintf(&b, "%s%s %s per set\n", strings.Join(colors, ""), mark, pluralPts(tier.Points()))
 	}
-	b.WriteString("A set needs one of each **different** piece in its colour; duplicates don't count twice.\n")
+	b.WriteString("A set needs one of each **different** piece in its colour; duplicates don't count.\n")
 	b.WriteString(dudIcon + " Duds are soulbound trinkets: no points, no trades.")
 	return b.String()
 }

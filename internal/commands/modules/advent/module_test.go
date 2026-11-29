@@ -823,3 +823,9 @@ func TestExportCSV(t *testing.T) {
 	assert.Contains(t, lines[3], "carol")
 	assert.Contains(t, lines[3], ",no,0,")
 }
+
+func TestDropEmbedDoesNotPointElsewhere(t *testing.T) {
+	e := dropEmbed(database.AdventBonusDrop{Label: "Bonus Door", Active: true, ExpiresAt: testNow.Add(time.Hour)})
+	assert.Contains(t, e.Description, "Claim Bonus Door")
+	assert.NotContains(t, e.Description, "<#")
+}

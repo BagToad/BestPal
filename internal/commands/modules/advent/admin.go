@@ -257,7 +257,7 @@ func resolvedUser(i *discordgo.InteractionCreate, id string) *discordgo.User {
 }
 
 func (m *Module) handleDropBonus(s *discordgo.Session, i *discordgo.InteractionCreate, opts map[string]*discordgo.ApplicationCommandInteractionDataOption) {
-	gc, _, sc, err := m.guildSchedule(i.GuildID)
+	_, _, sc, err := m.guildSchedule(i.GuildID)
 	if err != nil {
 		m.respondEphemeral(s, i, "❌ Failed to load the calendar.")
 		return
@@ -303,7 +303,7 @@ func (m *Module) handleDropBonus(s *discordgo.Session, i *discordgo.InteractionC
 	}
 	d.ID = id
 	msg, err := m.ops.SendMessage(s, channelID, &discordgo.MessageSend{
-		Embeds:          []*discordgo.MessageEmbed{dropEmbed(d, gc.GetAdventChannelID())},
+		Embeds:          []*discordgo.MessageEmbed{dropEmbed(d)},
 		Components:      dropButtons(id, true),
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	})
@@ -319,16 +319,13 @@ func (m *Module) handleDropBonus(s *discordgo.Session, i *discordgo.InteractionC
 	edit(fmt.Sprintf("✅ Bonus door drop posted in <#%s>, claimable until <t:%d:f>.", channelID, expires.Unix()))
 }
 
-func dropEmbed(d database.AdventBonusDrop, adventChannel string) *discordgo.MessageEmbed {
+func dropEmbed(d database.AdventBonusDrop) *discordgo.MessageEmbed {
 	desc := fmt.Sprintf("Click **Claim Bonus Door** to add a free bonus door to your calendar! Closes <t:%d:R>.", d.ExpiresAt.Unix())
 	if !d.Active {
 		desc = "This bonus door drop has closed."
 	}
 	if d.RoleID != "" {
 		desc += fmt.Sprintf("\nOpen to members with <@&%s>.", d.RoleID)
-	}
-	if adventChannel != "" && d.Active {
-		desc += fmt.Sprintf("\nOpen it from the calendar in <#%s>.", adventChannel)
 	}
 	return &discordgo.MessageEmbed{Title: "🎁 " + d.Label, Description: desc, Color: festiveColor}
 }
@@ -350,7 +347,7 @@ func (m *Module) closeBonusDrop(s *discordgo.Session, d database.AdventBonusDrop
 	d.Active = false
 	if err := m.ops.EditMessage(s, &discordgo.MessageEdit{
 		Channel: d.ChannelID, ID: d.MessageID,
-		Embeds:     &[]*discordgo.MessageEmbed{dropEmbed(d, "")},
+		Embeds:     &[]*discordgo.MessageEmbed{dropEmbed(d)},
 		Components: &[]discordgo.MessageComponent{},
 	}); err != nil {
 		m.config.Logger.Warnf("advent: failed to close drop %d: %v", d.ID, err)

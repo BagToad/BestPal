@@ -747,12 +747,28 @@ func TestAdjustItemAndCollection(t *testing.T) {
 		assert.LessOrEqual(t, len([]rune(f.Value)), maxFieldLen)
 	}
 
-	m.handleCollection(m.session, command("advent", "bob", 0, userOpt("user", "alice")))
-	assert.NotContains(t, lastResponse(t, c).Data.Embeds[0].Description, "bonus ready", "only self or mods see bonus doors")
+	assert.Equal(t, discordgo.MessageFlagsEphemeral, lastResponse(t, c).Data.Flags)
+
+	give(t, db, "alice", "Candy Cane", "Candy Cane", "Eggnog")
+	m.handleCollection(m.session, command("advent", "alice", 0, boolOpt("detailed", true)))
+	inv := lastResponse(t, c).Data
+	assert.Equal(t, discordgo.MessageFlagsEphemeral, inv.Flags)
+	ie := inv.Embeds[0]
+	assert.Equal(t, "🎒 Holiday Inventory", ie.Title)
+	assert.Equal(t, "❤️ Holiday Candies · 1 set completed", ie.Fields[0].Name)
+	assert.Equal(t, "Candy Cane ×3 · *2 spare*\nChocolate Orange ×1\nPeppermint Bark ×1\nRibbon Candy ×2 · *1 spare*", ie.Fields[0].Value)
+	assert.Equal(t, "🤎 Cozy Hot Drinks", ie.Fields[1].Name)
+	assert.Equal(t, "Eggnog ×1", ie.Fields[1].Value)
+	assert.Equal(t, "Not started", ie.Fields[2].Name)
+	assert.Contains(t, ie.Fields[2].Value, "💜✨")
+	assert.Equal(t, "🥑 Duds (soulbound)", ie.Fields[3].Name)
+	assert.Equal(t, "Wet Mitten ×1", ie.Fields[3].Value)
 
 	m.handleLeaderboard(m.session, command("advent-leaderboard", "bob", 0))
 	lb := lastResponse(t, c).Data.Embeds[0]
-	assert.Contains(t, lb.Description, "1\\. <@alice> — 1 pt")
+	assert.Contains(t, lb.Description, "1\\. <@alice>\n")
+	assert.NotContains(t, lb.Description, "pt")
+	assert.Contains(t, lb.Description, "Points are secret until the event concludes")
 	assert.Contains(t, lb.Description, "Top Dud Collector:** <@bob> (2 duds)")
 	assert.Contains(t, lb.Footer.Text, "Server Totals:")
 }
@@ -766,7 +782,7 @@ func TestLeaderboardTiesAndCallerRank(t *testing.T) {
 	e := leaderboardEmbed(all, "u11", serverTotals{Doors: 1234})
 	assert.Contains(t, e.Description, "1\\. <@u00>")
 	assert.Contains(t, e.Description, "1\\. <@u01>")
-	assert.Contains(t, e.Description, "…\n12\\. <@u11> — 9 pts")
+	assert.Contains(t, e.Description, "…\n12\\. <@u11>\n")
 	assert.Contains(t, e.Footer.Text, "1,234 Doors Opened")
 }
 

@@ -280,11 +280,11 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 	cmds["advent"] = &types.Command{
 		ApplicationCommand: &discordgo.ApplicationCommand{
 			Name:        "advent",
-			Description: "See an Advent Calendar collection",
+			Description: "See your Advent Calendar collection",
 			Contexts:    guildOnly,
 			Options: []*discordgo.ApplicationCommandOption{{
-				Type: discordgo.ApplicationCommandOptionUser, Name: "user",
-				Description: "Whose collection to show (defaults to you)",
+				Type: discordgo.ApplicationCommandOptionBoolean, Name: "detailed",
+				Description: "Show every item you hold, for planning trades",
 			}},
 		},
 		HandlerFunc: m.handleCollection,
@@ -560,11 +560,11 @@ func (m *Module) handleCollection(s *discordgo.Session, i *discordgo.Interaction
 		m.respondEphemeral(s, i, "❌ Database is unavailable.")
 		return
 	}
-	callerID := invokerID(i)
-	userID := callerID
+	userID := invokerID(i)
+	detailed := false
 	for _, o := range i.ApplicationCommandData().Options {
-		if o.Name == "user" {
-			userID = o.UserValue(nil).ID
+		if o.Name == "detailed" {
+			detailed = o.BoolValue()
 		}
 	}
 	gc := m.config.ForGuild(i.GuildID)
@@ -593,11 +593,14 @@ func (m *Module) handleCollection(s *discordgo.Session, i *discordgo.Interaction
 			rank = st.Rank
 		}
 	}
-	showBonus := userID == callerID || isMod(i)
-	embed := collectionEmbed(userID, h, user, rank, showBonus)
+	embed := collectionEmbed(userID, h, user, rank)
+	if detailed {
+		embed = inventoryEmbed(userID, h)
+	}
 	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
+			Flags:           discordgo.MessageFlagsEphemeral,
 			Embeds:          []*discordgo.MessageEmbed{embed},
 			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
@@ -665,7 +668,7 @@ func legendText() string {
 
 // collectionEmbed is /advent's per-colour progress. It shows how many
 // different pieces each set still needs without naming them.
-func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank int, showBonus bool) *discordgo.MessageEmbed {
+func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank int) *discordgo.MessageEmbed {
 	sc := scoreHoldings(h)
 	rankText := "—"
 	if rank > 0 {
@@ -673,7 +676,7 @@ func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank i
 	}
 	desc := fmt.Sprintf("<@%s>\n**%s** · Rank **%s** · **%d** sets · **%d** doors · %s **%d** duds",
 		userID, pluralPts(sc.Points), rankText, sc.Sets, user.DoorsOpened, dudIcon, sc.Duds)
-	if showBonus && user.BonusDoorsAvailable > 0 {
+	if user.BonusDoorsAvailable > 0 {
 		desc += fmt.Sprintf(" · 🎁 **%d** bonus ready", user.BonusDoorsAvailable)
 	}
 	var lines []string
@@ -694,6 +697,73 @@ func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank i
 			{Name: "Legend", Value: truncateField(legendText())},
 		},
 	}
+}
+
+// inventoryEmbed is /advent detailed: every item held, grouped by set, with
+// completed copies and spares (copies beyond what your sets use) for trading.
+func inventoryEmbed(userID string, h Holdings) *discordgo.MessageEmbed {
+	sc := scoreHoldings(h)
+	embed := &discordgo.MessageEmbed{
+		Title:       "🎒 Holiday Inventory",
+		Description: fmt.Sprintf("<@%s> · **%s** from **%d** completed sets", userID, pluralPts(sc.Points), sc.Sets),
+		Color:       festiveColor,
+	}
+	var untouched []string
+	for _, s := range sets {
+		done := sc.Completed[s.ID]
+		keep := max(done, 1)
+		var lines []string
+		for _, name := range s.Items {
+			n := held(h, name)
+			if n <= 0 {
+				continue
+			}
+			line := fmt.Sprintf("%s ×%d", name, n)
+			if spare := n - keep; spare > 0 {
+				line += fmt.Sprintf(" · *%d spare*", spare)
+			}
+			lines = append(lines, line)
+		}
+		label := s.Color
+		if s.Tier == TierHighValue {
+			label += highValueMark
+		}
+		if len(lines) == 0 {
+			untouched = append(untouched, label)
+			continue
+		}
+		title := label + " " + s.Name
+		switch {
+		case done == 1:
+			title += " · 1 set completed"
+		case done > 1:
+			title += fmt.Sprintf(" · %d sets completed", done)
+		}
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:  title,
+			Value: truncateField(strings.Join(lines, "\n")),
+		})
+	}
+	if len(untouched) > 0 {
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:  "Not started",
+			Value: strings.Join(untouched, " "),
+		})
+	}
+	var duds []string
+	for _, d := range dudItems {
+		if n := held(h, d.Name); n > 0 {
+			duds = append(duds, fmt.Sprintf("%s ×%d", d.Name, n))
+		}
+	}
+	if len(duds) > 0 {
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:  dudIcon + " Duds (soulbound)",
+			Value: truncateField(strings.Join(duds, "\n")),
+		})
+	}
+	embed.Footer = &discordgo.MessageEmbedFooter{Text: "Spares are copies your sets don't need. Trade them with /trade."}
+	return embed
 }
 
 const leaderboardSize = 10
@@ -756,7 +826,7 @@ func leaderboardEmbed(all []standing, callerID string, t serverTotals) *discordg
 		if st.Score.Points <= 0 || shown == leaderboardSize {
 			break
 		}
-		fmt.Fprintf(&b, "%d\\. <@%s> — %s\n", st.Rank, st.UserID, pluralPts(st.Score.Points))
+		fmt.Fprintf(&b, "%d\\. <@%s>\n", st.Rank, st.UserID)
 		shown++
 		callerShown = callerShown || st.UserID == callerID
 	}
@@ -766,7 +836,7 @@ func leaderboardEmbed(all []standing, callerID string, t serverTotals) *discordg
 	if !callerShown && shown > 0 {
 		for _, st := range all {
 			if st.UserID == callerID && st.Score.Points > 0 {
-				fmt.Fprintf(&b, "…\n%d\\. <@%s> — %s\n", st.Rank, st.UserID, pluralPts(st.Score.Points))
+				fmt.Fprintf(&b, "…\n%d\\. <@%s>\n", st.Rank, st.UserID)
 			}
 		}
 	}
@@ -797,6 +867,7 @@ func leaderboardEmbed(all []standing, callerID string, t serverTotals) *discordg
 		}
 		fmt.Fprintf(&b, "\n"+dudIcon+" **Top Dud Collector:** %s (%d %s)", strings.Join(names, ", "), top, noun)
 	}
+	b.WriteString("\n\n🤫 *Points are secret until the event concludes.*")
 	return &discordgo.MessageEmbed{
 		Title:       "🏆 Advent Calendar Leaderboard",
 		Description: b.String(),

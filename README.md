@@ -21,8 +21,8 @@ environment (see `config.example.yaml`).
 | `/score` | See what someone has (optional `collection`, e.g. `Holiday 2026`) |
 | `/leaderboard` | See who has the most of something (optional `collection`) |
 | `/things` | Pull 3 random things out of the hat (optional `collection`) |
-| `/advent` | See your (or someone's) Advent Calendar collection, points and rank |
-| `/advent-leaderboard` | Advent Calendar standings, Top Dud Collector and server totals |
+| `/advent` | See your Advent Calendar progress, points and rank (`detailed: true` for your full inventory) |
+| `/advent-leaderboard` | Advent Calendar standings (points stay secret until the event ends), Top Dud Collector and server totals |
 | `/trade` | Offer a public Advent Calendar trade, up to 3 set pieces per side |
 | `/bucket` | Check a trick-or-treat bucket (candy, souvenirs, buffs) |
 | `/candy-leaderboard` | See who has the most candy and souvenirs |

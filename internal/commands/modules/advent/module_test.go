@@ -205,19 +205,25 @@ func TestScheduleKeepsResetHourAcrossDST(t *testing.T) {
 	m, _, _ := newTestModule(t, map[string]any{
 		config.KeyAdventStartDate:     "2026-10-30",
 		config.KeyAdventTotalDays:     5,
-		config.KeyAdventResetTimezone: "America/Edmonton",
+		config.KeyAdventResetTimezone: "America/New_York",
 		config.KeyAdventResetHour:     6,
 	})
 	sc := scheduleFor(m.config.ForGuild("guild1"), 0)
-	edm, err := time.LoadLocation("America/Edmonton")
+	nyc, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
-	// DST ends 2026-11-01, so Day 4 starts 25h after Day 3.
-	day4 := time.Date(2026, 11, 2, 6, 0, 0, 0, edm)
+	// DST ends 2026-11-01, so Day 3 starts 25h after Day 2.
+	day4 := time.Date(2026, 11, 2, 6, 0, 0, 0, nyc)
+	require.Equal(t, 25*time.Hour, sc.dayStart(3).Sub(sc.dayStart(2)))
 	assert.True(t, sc.dayStart(4).Equal(day4))
 	assert.Equal(t, 3, sc.day(day4.Add(-time.Second)))
 	assert.Equal(t, 4, sc.day(day4))
 	assert.Equal(t, 4, sc.day(day4.Add(day-time.Second)))
 	assert.Equal(t, 5, sc.day(day4.Add(day)))
+	// Day 2 opened 2026-10-31 06:00 EDT; its 48h window ends at 05:00 EST.
+	day2End := time.Date(2026, 10, 31, 6, 0, 0, 0, nyc).Add(48 * time.Hour)
+	assert.Equal(t, []int{2, 3}, sc.openDays(day2End.Add(-time.Second)))
+	assert.Equal(t, []int{3}, sc.openDays(day2End))
+	assert.Equal(t, 3, sc.day(day2End), "still Day 3 until 06:00")
 }
 
 // Doors and panel

@@ -29,6 +29,7 @@ const (
 const (
 	festiveColor = 0xA81D2B
 	day          = 24 * time.Hour
+	doorGrace    = 48 * time.Hour
 )
 
 // discordOps wraps the Discord calls the module makes so tests can capture them.
@@ -169,19 +170,19 @@ func (sc schedule) phase(now time.Time) phase {
 	}
 }
 
-// openDays lists the daily doors open at now in claim priority order:
-// yesterday's (still inside its 48h window) then today's.
+// openDays lists the daily doors open at now in claim priority order,
+// oldest first. Each door stays open for exactly doorGrace after it opens,
+// even across a DST change.
 func (sc schedule) openDays(now time.Time) []int {
 	if sc.phase(now) == PhaseFrozen {
 		return nil
 	}
 	today := sc.day(now)
 	var out []int
-	if y := today - 1; y >= 1 && y <= sc.total {
-		out = append(out, y)
-	}
-	if today >= 1 && today <= sc.total {
-		out = append(out, today)
+	for d := max(1, today-2); d <= min(today, sc.total); d++ {
+		if now.Before(sc.dayStart(d).Add(doorGrace)) {
+			out = append(out, d)
+		}
 	}
 	return out
 }

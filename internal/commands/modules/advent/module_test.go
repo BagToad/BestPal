@@ -299,7 +299,7 @@ func TestDoorFlow(t *testing.T) {
 	panel := c.sent[1]
 	require.Len(t, panel.Files, 1)
 	assert.Equal(t, "calendar.png", panel.Files[0].Name)
-	assert.Contains(t, panel.Embeds[0].Description, "\n\n**Buttons:** \"📊 My Progress\" your sets · \"🎒 My Inventory\" all your items\n**Commands:** `/trade` swap pieces · `/advent-leaderboard` standings")
+	assert.Contains(t, panel.Embeds[0].Description, "\n\n**Buttons:** \"📊 My Progress\" your sets · \"🎒 My Inventory\" all your items\n\n**Commands:** `/trade` swap pieces · `/advent-leaderboard` standings")
 	assert.NotContains(t, panel.Embeds[0].Description, "`/advent`")
 	row := panel.Components[0].(discordgo.ActionsRow).Components
 	require.Len(t, row, 3)

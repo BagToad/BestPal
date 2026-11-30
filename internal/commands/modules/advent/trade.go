@@ -329,14 +329,13 @@ func (m *Module) respondAlreadyResolved(s *discordgo.Session, i *discordgo.Inter
 	}
 }
 
-// tradeNotes lists set completions and breaks a trade caused for one player.
+// tradeNotes lists set completions a trade caused for one player. Breaks
+// stay private since the trade card is public.
 func tradeNotes(userID string, before, after Holdings) []string {
 	var out []string
 	for _, c := range setChanges(before, after) {
 		if c.Delta > 0 {
 			out = append(out, fmt.Sprintf("🎉 <@%s> completed %s!", userID, c.Set.Label()))
-		} else {
-			out = append(out, fmt.Sprintf("💔 <@%s> broke %s.", userID, c.Set.Label()))
 		}
 	}
 	return out

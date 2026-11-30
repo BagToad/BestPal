@@ -1062,3 +1062,11 @@ func TestRevealMessageNoPointTotal(t *testing.T) {
 	assert.NotContains(t, msg, "Completed")
 	assert.NotContains(t, msg, "pt")
 }
+
+func TestTradeNotesNoPoints(t *testing.T) {
+	partial := Holdings{itemKey("Candy Cane"): 1, itemKey("Chocolate Orange"): 1, itemKey("Peppermint Bark"): 1}
+	full := Holdings{itemKey("Candy Cane"): 1, itemKey("Chocolate Orange"): 1, itemKey("Peppermint Bark"): 1, itemKey("Ribbon Candy"): 1}
+
+	assert.Equal(t, []string{"🎉 <@u> completed ❤️ **Holiday Candies**!"}, tradeNotes("u", partial, full))
+	assert.Equal(t, []string{"💔 <@u> broke ❤️ **Holiday Candies**."}, tradeNotes("u", full, partial))
+}

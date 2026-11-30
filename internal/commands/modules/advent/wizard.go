@@ -415,7 +415,7 @@ func wizardView(d *tradeDraft, h Holdings) []discordgo.MessageComponent {
 	if len(d.Give) > 0 {
 		after := applyItems(h, names(d.Give), -1)
 		for _, c := range losses(setChanges(h, after)) {
-			offer = append(offer, fmt.Sprintf("⚠️ Giving these breaks your %s set (%s).", c.Set.Label(), pluralPts(c.PointDelta())))
+			offer = append(offer, fmt.Sprintf("⚠️ Giving these breaks your %s set.", c.Set.Label()))
 		}
 	}
 	color := festiveColor
@@ -495,7 +495,7 @@ func wizardView(d *tradeDraft, h Holdings) []discordgo.MessageComponent {
 func setSelect(id, placeholder string, list []*Set, chosen *Set, describe func(*Set) string) discordgo.SelectMenu {
 	opts := make([]discordgo.SelectMenuOption, 0, len(list))
 	for _, s := range list {
-		desc := fmt.Sprintf("%d pieces · %s per set", len(s.Items), pluralPts(s.Points()))
+		desc := fmt.Sprintf("%d pieces", len(s.Items))
 		if describe != nil {
 			desc = describe(s)
 		}

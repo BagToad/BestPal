@@ -271,13 +271,11 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 	switch res.Status {
 	case database.AdventAcceptNeedsConfirm:
 		var lines []string
-		var lost int64
 		for _, c := range acceptLosses(t, res.TargetBefore) {
-			lines = append(lines, fmt.Sprintf("%s (%s)", c.Set.Label(), pluralPts(c.PointDelta())))
-			lost += c.PointDelta()
+			lines = append(lines, c.Set.Label())
 		}
 		m.respondEphemeral(s, i,
-			fmt.Sprintf("⚠️ Accepting this trade will break your %s, for %s total. Still want to do it?", strings.Join(lines, ", "), pluralPts(lost)),
+			fmt.Sprintf("⚠️ Accepting this trade will break your %s. Still want to do it?", strings.Join(lines, ", ")),
 			discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 				discordgo.Button{Label: "Confirm Trade Anyway", Style: discordgo.DangerButton, CustomID: tradeConfirmPfx + raw},
 			}})
@@ -336,9 +334,9 @@ func tradeNotes(userID string, before, after Holdings) []string {
 	var out []string
 	for _, c := range setChanges(before, after) {
 		if c.Delta > 0 {
-			out = append(out, fmt.Sprintf("🎉 <@%s> completed %s (+%s)!", userID, c.Set.Label(), pluralPts(c.PointDelta())))
+			out = append(out, fmt.Sprintf("🎉 <@%s> completed %s!", userID, c.Set.Label()))
 		} else {
-			out = append(out, fmt.Sprintf("💔 <@%s> broke %s (%s).", userID, c.Set.Label(), pluralPts(c.PointDelta())))
+			out = append(out, fmt.Sprintf("💔 <@%s> broke %s.", userID, c.Set.Label()))
 		}
 	}
 	return out

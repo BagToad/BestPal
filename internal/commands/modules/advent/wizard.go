@@ -10,13 +10,17 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// The /trade wizard is an ephemeral form: pick a player, browse a set, add up
-// to three pieces on each side, then send. Wants come from the whole catalog
-// so the form never reveals what anyone else holds.
+// The /trade wizard is an ephemeral two-page form. Page one: pick a player,
+// then a set and piece to give. Page two: a set and piece to want, then send.
+// Wants come from the whole catalog so the form never reveals what anyone
+// else holds.
 const (
 	wizardPfx       = "advent:tw:"
 	wizardUserID    = wizardPfx + "user"
-	wizardSetID     = wizardPfx + "set"
+	wizardGiveSetID = wizardPfx + "giveset"
+	wizardWantSetID = wizardPfx + "wantset"
+	wizardNextID    = wizardPfx + "next"
+	wizardBackID    = wizardPfx + "back"
 	wizardGiveID    = wizardPfx + "give"
 	wizardWantID    = wizardPfx + "want"
 	wizardSendID    = wizardPfx + "send"
@@ -24,14 +28,14 @@ const (
 	wizardClrWantID = wizardPfx + "clearwant"
 	wizardCancelID  = wizardPfx + "cancel"
 
-	// Discord caps select menus at 25 options.
-	maxSelectOptions = 25
-	draftTTL         = 30 * time.Minute
+	draftTTL = 30 * time.Minute
 )
 
 type tradeDraft struct {
-	TargetID   string
-	Set        *Set
+	TargetID         string
+	GiveSet, WantSet *Set
+	// WantPage is the second page, where wants are picked.
+	WantPage   bool
 	Give, Want []*Item
 	Notice     string
 	touched    time.Time
@@ -63,7 +67,7 @@ func (m *Module) newDraft(guildID, userID string) *tradeDraft {
 			delete(m.drafts, k)
 		}
 	}
-	d := &tradeDraft{Set: sets[0], touched: now}
+	d := &tradeDraft{touched: now}
 	m.drafts[draftKey(guildID, userID)] = d
 	return d
 }
@@ -99,9 +103,6 @@ func (m *Module) handleTrade(s *discordgo.Session, i *discordgo.InteractionCreat
 		return
 	}
 	d := m.newDraft(i.GuildID, userID)
-	if s := firstUnfinishedSet(h); s != nil {
-		d.Set = s
-	}
 	embed, components := wizardView(d, h)
 	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -122,17 +123,6 @@ func (m *Module) holdingsFor(guildID, userID string) (Holdings, error) {
 		m.config.Logger.Errorf("advent: failed to load holdings: %v", err)
 	}
 	return h, err
-}
-
-// firstUnfinishedSet is the first set the holdings have started but not
-// completed, so browsing opens somewhere useful.
-func firstUnfinishedSet(h Holdings) *Set {
-	for _, s := range sets {
-		if missing := missingUnique(h, s); missing > 0 && missing < len(s.Items) {
-			return s
-		}
-	}
-	return nil
 }
 
 // handleWizard handles every wizard select and button.
@@ -188,12 +178,18 @@ func (m *Module) handleWizard(s *discordgo.Session, i *discordgo.InteractionCrea
 		default:
 			d.TargetID = value
 		}
-	case wizardSetID:
-		for _, set := range sets {
-			if set.ID == value {
-				d.Set = set
-			}
+	case wizardGiveSetID:
+		d.GiveSet = setByID(value)
+	case wizardWantSetID:
+		d.WantSet = setByID(value)
+	case wizardNextID:
+		if d.TargetID == "" || len(d.Give) == 0 {
+			d.Notice = "❌ Pick a player and at least one piece to give first."
+		} else {
+			d.WantPage = true
 		}
+	case wizardBackID:
+		d.WantPage = false
 	case wizardGiveID:
 		it := lookupItem(value)
 		switch {
@@ -237,6 +233,15 @@ func (m *Module) updateWizard(s *discordgo.Session, i *discordgo.InteractionCrea
 	}); err != nil {
 		m.config.Logger.Errorf("advent: failed to update trade wizard: %v", err)
 	}
+}
+
+func setByID(id string) *Set {
+	for _, s := range sets {
+		if s.ID == id {
+			return s
+		}
+	}
+	return nil
 }
 
 func countItem(items []*Item, it *Item) int {
@@ -371,9 +376,11 @@ func wizardView(d *tradeDraft, h Holdings) (*discordgo.MessageEmbed, []discordgo
 	if d.Notice != "" {
 		desc = append(desc, d.Notice, "")
 	}
-	desc = append(desc,
-		"Pick who you're trading with, then add up to 3 pieces on each side. Browse a set to choose what you want.",
-		"", setProgress(h))
+	step := "**Step 1 of 2:** Choose who you're trading with, then pick a set and a piece to give. Add up to 3."
+	if d.WantPage {
+		step = "**Step 2 of 2:** Pick a set and a piece you want. Add up to 3, then send your offer."
+	}
+	desc = append(desc, step, "", setProgress(h))
 	if len(d.Give) > 0 {
 		after := applyItems(h, names(d.Give), -1)
 		for _, c := range losses(setChanges(h, after)) {
@@ -390,39 +397,82 @@ func wizardView(d *tradeDraft, h Holdings) (*discordgo.MessageEmbed, []discordgo
 			{Name: fmt.Sprintf("You want (%d/%d)", len(d.Want), maxTradeItemsSide), Value: truncateField(wizardItemList(d.Want)), Inline: true},
 		},
 	}
+	row := func(c discordgo.MessageComponent) discordgo.MessageComponent {
+		return discordgo.ActionsRow{Components: []discordgo.MessageComponent{c}}
+	}
+
+	if d.WantPage {
+		return embed, []discordgo.MessageComponent{
+			row(setSelect(wizardWantSetID, "Want: choose a set", sets, d.WantSet, nil)),
+			row(wantSelect(d)),
+			discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+				discordgo.Button{Label: "Back", Style: discordgo.SecondaryButton, CustomID: wizardBackID},
+				discordgo.Button{Label: "Send Offer", Style: discordgo.SuccessButton, CustomID: wizardSendID, Disabled: len(d.Want) == 0},
+				discordgo.Button{Label: "Clear Wants", Style: discordgo.SecondaryButton, CustomID: wizardClrWantID, Disabled: len(d.Want) == 0},
+				discordgo.Button{Label: "Cancel", Style: discordgo.DangerButton, CustomID: wizardCancelID},
+			}},
+		}
+	}
 
 	var userDefaults []discordgo.SelectMenuDefaultValue
 	if d.TargetID != "" {
 		userDefaults = []discordgo.SelectMenuDefaultValue{{ID: d.TargetID, Type: discordgo.SelectMenuDefaultValueUser}}
 	}
-	setOpts := make([]discordgo.SelectMenuOption, 0, len(sets))
-	for _, s := range sets {
-		setOpts = append(setOpts, discordgo.SelectMenuOption{
-			Label: s.Name, Value: s.ID, Default: s == d.Set,
-			Description: fmt.Sprintf("%d pieces · %s per set", len(s.Items), pluralPts(s.Points())),
-			Emoji:       &discordgo.ComponentEmoji{Name: s.Color},
+	var giveSets []*Set
+	avail := map[*Set]int64{}
+	for _, it := range allItems {
+		if it.Dud() {
+			continue
+		}
+		if n := held(h, it.Name) - int64(countItem(d.Give, it)); n > 0 {
+			if avail[it.Set] == 0 {
+				giveSets = append(giveSets, it.Set)
+			}
+			avail[it.Set] += n
+		}
+	}
+	var giveSetMenu discordgo.SelectMenu
+	if len(giveSets) == 0 || len(d.Give) >= maxTradeItemsSide {
+		giveSetMenu = disabledSelect(wizardGiveSetID, "Give: choose a set")
+		if len(d.Give) == 0 {
+			giveSetMenu.Placeholder = "You don't have any set pieces to give yet"
+		}
+	} else {
+		giveSetMenu = setSelect(wizardGiveSetID, "Give: choose a set", giveSets, d.GiveSet, func(s *Set) string {
+			return fmt.Sprintf("You have %d to give", avail[s])
 		})
 	}
-
 	return embed, []discordgo.MessageComponent{
-		discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{
+		row(discordgo.SelectMenu{
 			MenuType: discordgo.UserSelectMenu, CustomID: wizardUserID,
-			Placeholder: "Who are you trading with?", DefaultValues: userDefaults,
-		}}},
-		discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{
-			MenuType: discordgo.StringSelectMenu, CustomID: wizardSetID,
-			Placeholder: "Browse a set", Options: setOpts,
-		}}},
-		discordgo.ActionsRow{Components: []discordgo.MessageComponent{giveSelect(d, h)}},
-		discordgo.ActionsRow{Components: []discordgo.MessageComponent{wantSelect(d)}},
+			Placeholder: "Choose who to trade with", DefaultValues: userDefaults,
+		}),
+		row(giveSetMenu),
+		row(giveSelect(d, h)),
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-			discordgo.Button{Label: "Send Offer", Style: discordgo.SuccessButton, CustomID: wizardSendID,
-				Disabled: d.TargetID == "" || len(d.Give) == 0 || len(d.Want) == 0},
+			discordgo.Button{Label: "Next: What You Want", Style: discordgo.PrimaryButton, CustomID: wizardNextID,
+				Disabled: d.TargetID == "" || len(d.Give) == 0},
 			discordgo.Button{Label: "Clear Gives", Style: discordgo.SecondaryButton, CustomID: wizardClrGiveID, Disabled: len(d.Give) == 0},
-			discordgo.Button{Label: "Clear Wants", Style: discordgo.SecondaryButton, CustomID: wizardClrWantID, Disabled: len(d.Want) == 0},
 			discordgo.Button{Label: "Cancel", Style: discordgo.DangerButton, CustomID: wizardCancelID},
 		}},
 	}
+}
+
+// setSelect lists sets, keeping the chosen one selected. describe, if set,
+// overrides each option's description.
+func setSelect(id, placeholder string, list []*Set, chosen *Set, describe func(*Set) string) discordgo.SelectMenu {
+	opts := make([]discordgo.SelectMenuOption, 0, len(list))
+	for _, s := range list {
+		desc := fmt.Sprintf("%d pieces · %s per set", len(s.Items), pluralPts(s.Points()))
+		if describe != nil {
+			desc = describe(s)
+		}
+		opts = append(opts, discordgo.SelectMenuOption{
+			Label: s.Name, Value: s.ID, Default: s == chosen, Description: desc,
+			Emoji: &discordgo.ComponentEmoji{Name: s.Color},
+		})
+	}
+	return discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: id, Placeholder: placeholder, Options: opts}
 }
 
 // disabledSelect is a placeholder menu; Discord needs at least one option.
@@ -433,57 +483,49 @@ func disabledSelect(id, placeholder string) discordgo.SelectMenu {
 	}
 }
 
-// giveSelect offers the pieces the proposer can still add. Past 25 it
-// narrows to the browsed set.
+// giveSelect offers the chosen set's pieces the proposer can still add.
 func giveSelect(d *tradeDraft, h Holdings) discordgo.SelectMenu {
-	if len(d.Give) >= maxTradeItemsSide {
+	switch {
+	case len(d.Give) >= maxTradeItemsSide:
 		return disabledSelect(wizardGiveID, "You're giving the maximum of 3")
+	case d.GiveSet == nil:
+		return disabledSelect(wizardGiveID, "Give: choose a set first")
 	}
-	var avail []*Item
-	for _, it := range allItems {
-		if !it.Dud() && held(h, it.Name) > int64(countItem(d.Give, it)) {
-			avail = append(avail, it)
+	var opts []discordgo.SelectMenuOption
+	for _, name := range d.GiveSet.Items {
+		it := lookupItem(name)
+		if n := held(h, name) - int64(countItem(d.Give, it)); n > 0 {
+			opts = append(opts, discordgo.SelectMenuOption{
+				Label: name, Value: name, Description: fmt.Sprintf("You have %d", n),
+				Emoji: &discordgo.ComponentEmoji{Name: d.GiveSet.Color},
+			})
 		}
 	}
-	placeholder := "Add a piece you're giving"
-	if len(avail) > maxSelectOptions {
-		var inSet []*Item
-		for _, it := range avail {
-			if it.Set == d.Set {
-				inSet = append(inSet, it)
-			}
-		}
-		avail = inSet
-		placeholder = "Add a piece you're giving from " + d.Set.Name
+	if len(opts) == 0 {
+		return disabledSelect(wizardGiveID, "Nothing left to give from "+d.GiveSet.Name)
 	}
-	if len(avail) == 0 {
-		return disabledSelect(wizardGiveID, "No pieces to give here")
+	return discordgo.SelectMenu{
+		MenuType: discordgo.StringSelectMenu, CustomID: wizardGiveID,
+		Placeholder: "Give: choose a piece from " + d.GiveSet.Name, Options: opts,
 	}
-	opts := make([]discordgo.SelectMenuOption, 0, len(avail))
-	for _, it := range avail {
-		opts = append(opts, discordgo.SelectMenuOption{
-			Label: it.Name, Value: it.Name,
-			Description: fmt.Sprintf("%s · you have %d", it.Set.Name, held(h, it.Name)-int64(countItem(d.Give, it))),
-			Emoji:       &discordgo.ComponentEmoji{Name: it.Set.Color},
-		})
-	}
-	return discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: wizardGiveID, Placeholder: placeholder, Options: opts}
 }
 
-// wantSelect lists every piece of the browsed set, whoever holds them.
+// wantSelect lists every piece of the chosen set, whoever holds them.
 func wantSelect(d *tradeDraft) discordgo.SelectMenu {
-	if len(d.Want) >= maxTradeItemsSide {
+	switch {
+	case len(d.Want) >= maxTradeItemsSide:
 		return disabledSelect(wizardWantID, "You're asking for the maximum of 3")
+	case d.WantSet == nil:
+		return disabledSelect(wizardWantID, "Want: choose a set first")
 	}
-	opts := make([]discordgo.SelectMenuOption, 0, len(d.Set.Items))
-	for _, name := range d.Set.Items {
+	opts := make([]discordgo.SelectMenuOption, 0, len(d.WantSet.Items))
+	for _, name := range d.WantSet.Items {
 		opts = append(opts, discordgo.SelectMenuOption{
-			Label: name, Value: name, Description: d.Set.Name,
-			Emoji: &discordgo.ComponentEmoji{Name: d.Set.Color},
+			Label: name, Value: name, Emoji: &discordgo.ComponentEmoji{Name: d.WantSet.Color},
 		})
 	}
 	return discordgo.SelectMenu{
 		MenuType: discordgo.StringSelectMenu, CustomID: wizardWantID,
-		Placeholder: "Add a piece you want from " + d.Set.Name, Options: opts,
+		Placeholder: "Want: choose a piece from " + d.WantSet.Name, Options: opts,
 	}
 }

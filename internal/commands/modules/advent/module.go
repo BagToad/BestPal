@@ -285,7 +285,7 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 	cmds["advent"] = &types.Command{
 		ApplicationCommand: &discordgo.ApplicationCommand{
 			Name:        "advent",
-			Description: "See your Advent Calendar collection",
+			Description: "See your Advent Calendar set progress",
 			Contexts:    guildOnly,
 			Options: []*discordgo.ApplicationCommandOption{{
 				Type: discordgo.ApplicationCommandOptionBoolean, Name: "detailed",
@@ -590,25 +590,7 @@ func (m *Module) showCollection(s *discordgo.Session, i *discordgo.InteractionCr
 		m.respondEphemeral(s, i, "❌ Failed to load the collection.")
 		return
 	}
-	user, err := m.store.GetAdventUser(i.GuildID, userID)
-	if err != nil {
-		m.config.Logger.Errorf("advent: failed to load user: %v", err)
-		m.respondEphemeral(s, i, "❌ Failed to load the collection.")
-		return
-	}
-	all, err := m.standings(i.GuildID, collection)
-	if err != nil {
-		m.config.Logger.Errorf("advent: failed to rank: %v", err)
-		m.respondEphemeral(s, i, "❌ Failed to load the collection.")
-		return
-	}
-	rank := 0
-	for _, st := range all {
-		if st.UserID == userID && st.Score.Points > 0 {
-			rank = st.Rank
-		}
-	}
-	embed := collectionEmbed(userID, h, user, rank)
+	embed := collectionEmbed(h)
 	if detailed {
 		embed = inventoryEmbed(userID, h)
 	}
@@ -683,17 +665,7 @@ func legendText() string {
 
 // collectionEmbed is /advent's per-colour progress. It shows how many
 // different pieces each set still needs without naming them.
-func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank int) *discordgo.MessageEmbed {
-	sc := scoreHoldings(h)
-	rankText := "—"
-	if rank > 0 {
-		rankText = fmt.Sprintf("#%d", rank)
-	}
-	desc := fmt.Sprintf("<@%s>\n**%s** · Rank **%s** · **%d** sets · **%d** doors · %s **%d** duds",
-		userID, pluralPts(sc.Points), rankText, sc.Sets, user.DoorsOpened, dudIcon, sc.Duds)
-	if user.BonusDoorsAvailable > 0 {
-		desc += fmt.Sprintf(" · 🎁 **%d** bonus ready", user.BonusDoorsAvailable)
-	}
+func collectionEmbed(h Holdings) *discordgo.MessageEmbed {
 	var lines []string
 	for _, s := range sets {
 		line := s.Color
@@ -704,11 +676,10 @@ func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank i
 		lines = append(lines, line)
 	}
 	return &discordgo.MessageEmbed{
-		Title:       "🎄 Holiday Collection",
-		Description: desc,
+		Title:       "🎄 Set Progress",
+		Description: strings.Join(lines, "\n"),
 		Color:       festiveColor,
 		Fields: []*discordgo.MessageEmbedField{
-			{Name: "Sets", Value: truncateField(strings.Join(lines, "\n"))},
 			{Name: "Legend", Value: truncateField(legendText())},
 		},
 		Footer: &discordgo.MessageEmbedFooter{Text: "Run /advent detailed: True to see every item you have."},

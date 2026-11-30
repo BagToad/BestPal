@@ -889,6 +889,8 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	assert.Contains(t, e.Fields[0].Value, "💚🩵💙💛 5 pieces · 2 pts per set")
 	assert.Contains(t, e.Fields[0].Value, "💜🖤🤍✨ 3 pieces · 4 pts per set")
 	assert.Contains(t, e.Fields[0].Value, "different")
+	assert.NotContains(t, e.Title+e.Description+e.Fields[0].Value+e.Footer.Text, "🥑", "progress doesn't mention duds")
+	assert.NotContains(t, strings.ToLower(e.Description+e.Fields[0].Value), "dud")
 	assert.LessOrEqual(t, len([]rune(e.Description)), 4096)
 	assert.Contains(t, e.Footer.Text, "/advent detailed: True")
 	for _, f := range e.Fields {
@@ -910,7 +912,7 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	assert.Equal(t, "1x - Eggnog", ie.Fields[1].Value)
 	assert.Equal(t, "Not started", ie.Fields[2].Name)
 	assert.Contains(t, ie.Fields[2].Value, "💜✨")
-	assert.Equal(t, "🥑 Duds (soulbound)", ie.Fields[3].Name)
+	assert.Equal(t, "🥑 Duds", ie.Fields[3].Name)
 	assert.Equal(t, "1x - Wet Mitten", ie.Fields[3].Value)
 
 	m.HandleComponent(m.session, click(inventoryID, "alice"))

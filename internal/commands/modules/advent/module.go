@@ -658,8 +658,7 @@ func legendText() string {
 		fmt.Fprintf(&b, "%s%s %d pieces · %s per set\n", strings.Join(colors, ""), mark, pieces, pluralPts(tier.Points()))
 	}
 	b.WriteString(uncollectedMark + " = uncollected\n")
-	b.WriteString("A set needs one of each **different** piece in its colour; duplicates don't count.\n")
-	b.WriteString(dudIcon + " Duds are soulbound trinkets: no points, no trades.")
+	b.WriteString("A set needs one of each **different** piece in its colour; duplicates don't count.")
 	return b.String()
 }
 
@@ -733,7 +732,7 @@ func inventoryEmbed(h Holdings) *discordgo.MessageEmbed {
 	}
 	if len(duds) > 0 {
 		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-			Name:  dudIcon + " Duds (soulbound)",
+			Name:  dudIcon + " Duds",
 			Value: truncateField(strings.Join(duds, "\n")),
 		})
 	}

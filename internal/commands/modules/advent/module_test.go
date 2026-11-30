@@ -877,6 +877,7 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	assert.Contains(t, e.Fields[1].Value, "💚🩵💙💛 5 pieces · 2 pts per set")
 	assert.Contains(t, e.Fields[1].Value, "💜🖤🤍✨ 3 pieces · 4 pts per set")
 	assert.Contains(t, e.Fields[1].Value, "different")
+	assert.Contains(t, e.Footer.Text, "/advent detailed: True")
 	for _, f := range e.Fields {
 		assert.LessOrEqual(t, len([]rune(f.Value)), maxFieldLen)
 	}

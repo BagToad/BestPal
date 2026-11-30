@@ -699,6 +699,7 @@ func collectionEmbed(userID string, h Holdings, user database.AdventUser, rank i
 			{Name: "Sets", Value: truncateField(strings.Join(lines, "\n"))},
 			{Name: "Legend", Value: truncateField(legendText())},
 		},
+		Footer: &discordgo.MessageEmbedFooter{Text: "Run /advent detailed: True to see every item you have."},
 	}
 }
 

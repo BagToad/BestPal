@@ -132,8 +132,14 @@ func findComponent(t *testing.T, cs []discordgo.MessageComponent, id string) dis
 	for _, c := range cs {
 		if row, ok := c.(discordgo.ActionsRow); ok {
 			for _, x := range row.Components {
-				if (x.Type() == discordgo.ButtonComponent && x.(discordgo.Button).CustomID == id) ||
-					(x.Type() != discordgo.ButtonComponent && x.(discordgo.SelectMenu).CustomID == id) {
+				var cid string
+				if x.Type() == discordgo.ButtonComponent {
+					cid = x.(discordgo.Button).CustomID
+				} else {
+					cid = x.(discordgo.SelectMenu).CustomID
+				}
+				// Wizard IDs carry a draft token after the base ID.
+				if cid == id || strings.HasPrefix(cid, id+":") {
 					return x
 				}
 			}
@@ -143,21 +149,31 @@ func findComponent(t *testing.T, cs []discordgo.MessageComponent, id string) dis
 	return nil
 }
 
+// tw binds a wizard component ID to the user's current draft.
+func tw(m *Module, userID, base string) string {
+	m.wizMu.Lock()
+	defer m.wizMu.Unlock()
+	if d := m.drafts[draftKey("guild1", userID)]; d != nil {
+		return d.id(base)
+	}
+	return base
+}
+
 // offerTrade sends an offer through the /trade wizard.
 func offerTrade(t *testing.T, m *Module, from, to string, gives, wants []string) {
 	t.Helper()
 	m.handleTrade(m.session, command("trade", from, 0))
-	m.HandleComponent(m.session, pick(wizardUserID, from, to))
+	m.HandleComponent(m.session, pick(tw(m, from, wizardUserID), from, to))
 	for _, g := range gives {
-		m.HandleComponent(m.session, pick(wizardGiveSetID, from, lookupItem(g).Set.ID))
-		m.HandleComponent(m.session, pick(wizardGiveID, from, g))
+		m.HandleComponent(m.session, pick(tw(m, from, wizardGiveSetID), from, lookupItem(g).Set.ID))
+		m.HandleComponent(m.session, pick(tw(m, from, wizardGiveID), from, g))
 	}
-	m.HandleComponent(m.session, click(wizardNextID, from))
+	m.HandleComponent(m.session, click(tw(m, from, wizardNextID), from))
 	for _, w := range wants {
-		m.HandleComponent(m.session, pick(wizardWantSetID, from, lookupItem(w).Set.ID))
-		m.HandleComponent(m.session, pick(wizardWantID, from, w))
+		m.HandleComponent(m.session, pick(tw(m, from, wizardWantSetID), from, lookupItem(w).Set.ID))
+		m.HandleComponent(m.session, pick(tw(m, from, wizardWantID), from, w))
 	}
-	m.HandleComponent(m.session, click(wizardSendID, from))
+	m.HandleComponent(m.session, click(tw(m, from, wizardSendID), from))
 }
 
 func command(name, userID string, perms int64, opts ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.InteractionCreate {
@@ -577,24 +593,24 @@ func TestTradeValidation(t *testing.T) {
 		require.Equal(t, discordgo.InteractionResponseUpdateMessage, r.Type)
 		return componentText(r.Data.Components)
 	}
-	m.HandleComponent(m.session, pick(wizardUserID, "alice", "alice"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardUserID), "alice", "alice"))
 	assert.Contains(t, notice(), "yourself")
-	bot := pick(wizardUserID, "alice", "botty")
+	bot := pick(tw(m, "alice", wizardUserID), "alice", "botty")
 	data := bot.Data.(discordgo.MessageComponentInteractionData)
 	data.Resolved.Users = map[string]*discordgo.User{"botty": {ID: "botty", Bot: true}}
 	bot.Data = data
 	m.HandleComponent(m.session, bot)
 	assert.Contains(t, notice(), "Bots")
-	m.HandleComponent(m.session, pick(wizardGiveID, "alice", "Wet Mitten"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardGiveID), "alice", "Wet Mitten"))
 	assert.Contains(t, notice(), "can't be traded")
-	m.HandleComponent(m.session, pick(wizardWantID, "alice", "Golden Toenail"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardWantID), "alice", "Golden Toenail"))
 	assert.Contains(t, notice(), "can't be traded")
-	m.HandleComponent(m.session, pick(wizardGiveID, "alice", "Candy Cane"))
-	m.HandleComponent(m.session, pick(wizardGiveID, "alice", "Candy Cane"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardGiveID), "alice", "Candy Cane"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardGiveID), "alice", "Candy Cane"))
 	assert.Contains(t, notice(), "You don't have another Candy Cane")
-	m.HandleComponent(m.session, click(wizardNextID, "alice"))
+	m.HandleComponent(m.session, click(tw(m, "alice", wizardNextID), "alice"))
 	assert.Contains(t, notice(), "Pick a player")
-	m.HandleComponent(m.session, click(wizardSendID, "alice"))
+	m.HandleComponent(m.session, click(tw(m, "alice", wizardSendID), "alice"))
 	assert.Contains(t, notice(), "Pick a player")
 	assert.Empty(t, c.sent)
 
@@ -642,46 +658,47 @@ func TestTradeWizard(t *testing.T) {
 	assert.True(t, sel(wizardGiveID).Disabled, "pieces wait for a set")
 	assert.True(t, button(wizardNextID).Disabled, "next waits for a player and a give")
 
-	m.HandleComponent(m.session, pick(wizardUserID, "alice", "bob"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardUserID), "alice", "bob"))
 	assert.Equal(t, "bob", sel(wizardUserID).DefaultValues[0].ID)
-	m.HandleComponent(m.session, pick(wizardGiveSetID, "alice", "cozy_hot_drinks"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardGiveSetID), "alice", "cozy_hot_drinks"))
 	assert.True(t, sel(wizardGiveSetID).Options[1].Default, "the chosen set stays selected")
 	var gives []string
 	for _, o := range sel(wizardGiveID).Options {
 		gives = append(gives, o.Value)
 	}
 	assert.Equal(t, []string{"Spiced Apple Cider", "Eggnog", "Peppermint Mocha"}, gives)
-	m.HandleComponent(m.session, pick(wizardGiveID, "alice", "Eggnog"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardGiveID), "alice", "Eggnog"))
 	assert.Len(t, sel(wizardGiveID).Options, 2, "a given piece leaves the list")
 	assert.False(t, button(wizardNextID).Disabled)
 
 	// Step 2: wants come from the full catalog, a set at a time.
-	m.HandleComponent(m.session, click(wizardNextID, "alice"))
+	m.HandleComponent(m.session, click(tw(m, "alice", wizardNextID), "alice"))
 	assert.Contains(t, text(), "Step 2 of 2")
 	assert.Contains(t, text(), wizardHint)
 	assert.Len(t, sel(wizardWantSetID).Options, len(sets))
 	assert.True(t, sel(wizardWantID).Disabled)
 	assert.True(t, button(wizardSendID).Disabled, "send waits for a want")
-	m.HandleComponent(m.session, pick(wizardWantSetID, "alice", "tree_ornaments"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardWantSetID), "alice", "tree_ornaments"))
 	var wants []string
 	for _, o := range sel(wizardWantID).Options {
 		wants = append(wants, o.Value)
 	}
 	assert.Equal(t, []string{"Glass Bauble", "Tinsel Garland", "Popcorn String", "Wooden Nutcracker", "Star Tree Topper"}, wants)
 	for range 4 {
-		m.HandleComponent(m.session, pick(wizardWantID, "alice", "Glass Bauble"))
+		m.HandleComponent(m.session, pick(tw(m, "alice", wizardWantID), "alice", "Glass Bauble"))
 	}
 	assert.Contains(t, text(), "up to 3")
 	assert.True(t, sel(wizardWantID).Disabled)
-	m.HandleComponent(m.session, click(wizardClrWantID, "alice"))
+	m.HandleComponent(m.session, click(tw(m, "alice", wizardClrWantID), "alice"))
 	assert.True(t, button(wizardSendID).Disabled)
-	m.HandleComponent(m.session, click(wizardBackID, "alice"))
+	m.HandleComponent(m.session, click(tw(m, "alice", wizardBackID), "alice"))
 	assert.Contains(t, text(), "Step 1 of 2", "back to step 1")
 	assert.Contains(t, text(), "**Eggnog**", "picks kept")
-	m.HandleComponent(m.session, click(wizardNextID, "alice"))
-	m.HandleComponent(m.session, pick(wizardWantID, "alice", "Glass Bauble"))
+	m.HandleComponent(m.session, click(tw(m, "alice", wizardNextID), "alice"))
+	m.HandleComponent(m.session, pick(tw(m, "alice", wizardWantID), "alice", "Glass Bauble"))
 
-	m.HandleComponent(m.session, click(wizardSendID, "alice"))
+	sendID := tw(m, "alice", wizardSendID)
+	m.HandleComponent(m.session, click(sendID, "alice"))
 	assert.Contains(t, text(), "Offer sent to <@bob>")
 	require.Len(t, c.sent, 1)
 	assert.Equal(t, "chan1", c.sentTo[0])
@@ -689,12 +706,28 @@ func TestTradeWizard(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []database.AdventTradeItem{{Name: "Glass Bauble", Count: 1}}, tr.Want)
 
-	// The draft is gone once sent, and cancel discards a fresh one.
-	m.HandleComponent(m.session, click(wizardSendID, "alice"))
+	// The draft is gone once sent, so a repeat Send Offer click can't post again.
+	m.HandleComponent(m.session, click(sendID, "alice"))
 	assert.Contains(t, text(), "expired")
+	assert.Len(t, c.sent, 1, "no duplicate offer")
+
+	// A form replaced by a newer /trade can't touch the new draft.
+	m.handleTrade(m.session, command("trade", "alice", 0))
+	oldCancel := tw(m, "alice", wizardCancelID)
+	m.handleTrade(m.session, command("trade", "alice", 0))
+	require.NotEqual(t, oldCancel, tw(m, "alice", wizardCancelID))
+	m.HandleComponent(m.session, click(oldCancel, "alice"))
+	assert.Contains(t, text(), "replaced")
+	assert.NotNil(t, m.draft("guild1", "alice"), "the newer draft survives")
+	m.HandleComponent(m.session, click(tw(m, "alice", wizardCancelID), "alice"))
+	assert.Contains(t, text(), "discarded")
+	assert.Nil(t, m.draft("guild1", "alice"))
+
+	// Base IDs without a draft token (forms from before this change) are stale.
 	m.handleTrade(m.session, command("trade", "alice", 0))
 	m.HandleComponent(m.session, click(wizardCancelID, "alice"))
-	assert.Contains(t, text(), "discarded")
+	assert.Contains(t, text(), "expired")
+	assert.NotNil(t, m.draft("guild1", "alice"))
 }
 
 func TestTradeAcceptAndConfirm(t *testing.T) {

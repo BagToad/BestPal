@@ -97,8 +97,9 @@ type Module struct {
 	// tradeMu serializes trade resolution so a card is only updated once.
 	tradeMu sync.Mutex
 	// wizMu guards drafts, the in-progress /trade forms.
-	wizMu  sync.Mutex
-	drafts map[string]*tradeDraft
+	wizMu    sync.Mutex
+	drafts   map[string]*tradeDraft
+	draftSeq uint64
 }
 
 // New creates the advent module.

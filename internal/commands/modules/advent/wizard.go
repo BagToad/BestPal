@@ -2,7 +2,9 @@ package advent
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gamerpal/internal/database"
@@ -32,6 +34,13 @@ const (
 )
 
 type tradeDraft struct {
+	// mu serialises interactions on this draft; done marks it sent or
+	// discarded so a queued click can't reuse it.
+	mu   sync.Mutex
+	done bool
+	// token ties the form's component IDs to this draft, so a form
+	// replaced by a newer /trade can't act on the new draft.
+	token            string
 	TargetID         string
 	GiveSet, WantSet *Set
 	// WantPage is the second page, where wants are picked.
@@ -42,6 +51,18 @@ type tradeDraft struct {
 }
 
 func draftKey(guildID, userID string) string { return guildID + ":" + userID }
+
+// id is a component custom ID bound to this draft.
+func (d *tradeDraft) id(base string) string { return base + ":" + d.token }
+
+// splitWizardID separates a wizard custom ID into its base and draft token.
+func splitWizardID(cid string) (base, token string) {
+	rest := strings.TrimPrefix(cid, wizardPfx)
+	if k := strings.LastIndex(rest, ":"); k >= 0 {
+		return wizardPfx + rest[:k], rest[k+1:]
+	}
+	return cid, ""
+}
 
 // draft returns the user's live draft, or nil once it's gone stale.
 func (m *Module) draft(guildID, userID string) *tradeDraft {
@@ -67,15 +88,21 @@ func (m *Module) newDraft(guildID, userID string) *tradeDraft {
 			delete(m.drafts, k)
 		}
 	}
-	d := &tradeDraft{touched: now}
+	m.draftSeq++
+	d := &tradeDraft{touched: now, token: strconv.FormatInt(now.UnixNano(), 36) + "-" + strconv.FormatUint(m.draftSeq, 36)}
 	m.drafts[draftKey(guildID, userID)] = d
 	return d
 }
 
-func (m *Module) dropDraft(guildID, userID string) {
+// dropDraft retires d, removing it from the store if it's still current.
+// The caller holds d.mu.
+func (m *Module) dropDraft(guildID, userID string, d *tradeDraft) {
+	d.done = true
 	m.wizMu.Lock()
 	defer m.wizMu.Unlock()
-	delete(m.drafts, draftKey(guildID, userID))
+	if k := draftKey(guildID, userID); m.drafts[k] == d {
+		delete(m.drafts, k)
+	}
 }
 
 func tradeCommand() *discordgo.ApplicationCommand {
@@ -126,18 +153,25 @@ func (m *Module) holdingsFor(guildID, userID string) (Holdings, error) {
 // handleWizard handles every wizard select and button.
 func (m *Module) handleWizard(s *discordgo.Session, i *discordgo.InteractionCreate, cid string) {
 	userID := invokerID(i)
+	cid, token := splitWizardID(cid)
 	d := m.draft(i.GuildID, userID)
-	if d == nil {
-		m.endWizard(s, i, "⌛ This trade form expired. Run `/trade` again.")
+	if d == nil || d.token != token {
+		m.endWizard(s, i, "⌛ This trade form expired or was replaced. Run `/trade` again.")
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.done {
+		m.endWizard(s, i, "⌛ This trade form expired or was replaced. Run `/trade` again.")
 		return
 	}
 	if cid == wizardCancelID {
-		m.dropDraft(i.GuildID, userID)
+		m.dropDraft(i.GuildID, userID, d)
 		m.endWizard(s, i, "🚫 Trade offer discarded.")
 		return
 	}
 	if msg := m.tradingClosed(i.GuildID); msg != "" {
-		m.dropDraft(i.GuildID, userID)
+		m.dropDraft(i.GuildID, userID, d)
 		m.endWizard(s, i, msg)
 		return
 	}
@@ -305,7 +339,7 @@ func (m *Module) sendDraft(s *discordgo.Session, i *discordgo.InteractionCreate,
 	if err := m.store.SetAdventTradeMessage(id, msg.ChannelID, msg.ID); err != nil {
 		m.config.Logger.Errorf("advent: failed to save trade card message: %v", err)
 	}
-	m.dropDraft(i.GuildID, proposerID)
+	m.dropDraft(i.GuildID, proposerID, d)
 	m.endWizard(s, i, fmt.Sprintf("✅ Offer sent to <@%s>!", d.TargetID))
 }
 
@@ -398,14 +432,14 @@ func wizardView(d *tradeDraft, h Holdings) []discordgo.MessageComponent {
 	if d.WantPage {
 		return []discordgo.MessageComponent{
 			card,
-			row(setSelect(wizardWantSetID, "Want: choose a set", sets, d.WantSet, nil)),
+			row(setSelect(d.id(wizardWantSetID), "Want: choose a set", sets, d.WantSet, nil)),
 			row(wantSelect(d)),
 			discordgo.TextDisplay{Content: wizardHint},
 			discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-				discordgo.Button{Label: "Back", Style: discordgo.SecondaryButton, CustomID: wizardBackID},
-				discordgo.Button{Label: "Send Offer", Style: discordgo.SuccessButton, CustomID: wizardSendID, Disabled: len(d.Want) == 0},
-				discordgo.Button{Label: "Clear Wants", Style: discordgo.SecondaryButton, CustomID: wizardClrWantID, Disabled: len(d.Want) == 0},
-				discordgo.Button{Label: "Cancel", Style: discordgo.DangerButton, CustomID: wizardCancelID},
+				discordgo.Button{Label: "Back", Style: discordgo.SecondaryButton, CustomID: d.id(wizardBackID)},
+				discordgo.Button{Label: "Send Offer", Style: discordgo.SuccessButton, CustomID: d.id(wizardSendID), Disabled: len(d.Want) == 0},
+				discordgo.Button{Label: "Clear Wants", Style: discordgo.SecondaryButton, CustomID: d.id(wizardClrWantID), Disabled: len(d.Want) == 0},
+				discordgo.Button{Label: "Cancel", Style: discordgo.DangerButton, CustomID: d.id(wizardCancelID)},
 			}},
 		}
 	}
@@ -429,29 +463,29 @@ func wizardView(d *tradeDraft, h Holdings) []discordgo.MessageComponent {
 	}
 	var giveSetMenu discordgo.SelectMenu
 	if len(giveSets) == 0 || len(d.Give) >= maxTradeItemsSide {
-		giveSetMenu = disabledSelect(wizardGiveSetID, "Give: choose a set")
+		giveSetMenu = disabledSelect(d.id(wizardGiveSetID), "Give: choose a set")
 		if len(d.Give) == 0 {
 			giveSetMenu.Placeholder = "You don't have any set pieces to give yet"
 		}
 	} else {
-		giveSetMenu = setSelect(wizardGiveSetID, "Give: choose a set", giveSets, d.GiveSet, func(s *Set) string {
+		giveSetMenu = setSelect(d.id(wizardGiveSetID), "Give: choose a set", giveSets, d.GiveSet, func(s *Set) string {
 			return fmt.Sprintf("You have %d to give", avail[s])
 		})
 	}
 	return []discordgo.MessageComponent{
 		card,
 		row(discordgo.SelectMenu{
-			MenuType: discordgo.UserSelectMenu, CustomID: wizardUserID,
+			MenuType: discordgo.UserSelectMenu, CustomID: d.id(wizardUserID),
 			Placeholder: "Choose who to trade with", DefaultValues: userDefaults,
 		}),
 		row(giveSetMenu),
 		row(giveSelect(d, h)),
 		discordgo.TextDisplay{Content: wizardHint},
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-			discordgo.Button{Label: "Next: What You Want", Style: discordgo.PrimaryButton, CustomID: wizardNextID,
+			discordgo.Button{Label: "Next: What You Want", Style: discordgo.PrimaryButton, CustomID: d.id(wizardNextID),
 				Disabled: d.TargetID == "" || len(d.Give) == 0},
-			discordgo.Button{Label: "Clear Gives", Style: discordgo.SecondaryButton, CustomID: wizardClrGiveID, Disabled: len(d.Give) == 0},
-			discordgo.Button{Label: "Cancel", Style: discordgo.DangerButton, CustomID: wizardCancelID},
+			discordgo.Button{Label: "Clear Gives", Style: discordgo.SecondaryButton, CustomID: d.id(wizardClrGiveID), Disabled: len(d.Give) == 0},
+			discordgo.Button{Label: "Cancel", Style: discordgo.DangerButton, CustomID: d.id(wizardCancelID)},
 		}},
 	}
 }
@@ -485,9 +519,9 @@ func disabledSelect(id, placeholder string) discordgo.SelectMenu {
 func giveSelect(d *tradeDraft, h Holdings) discordgo.SelectMenu {
 	switch {
 	case len(d.Give) >= maxTradeItemsSide:
-		return disabledSelect(wizardGiveID, "You're giving the maximum of 3")
+		return disabledSelect(d.id(wizardGiveID), "You're giving the maximum of 3")
 	case d.GiveSet == nil:
-		return disabledSelect(wizardGiveID, "Give: choose a set first")
+		return disabledSelect(d.id(wizardGiveID), "Give: choose a set first")
 	}
 	var opts []discordgo.SelectMenuOption
 	for _, name := range d.GiveSet.Items {
@@ -500,10 +534,10 @@ func giveSelect(d *tradeDraft, h Holdings) discordgo.SelectMenu {
 		}
 	}
 	if len(opts) == 0 {
-		return disabledSelect(wizardGiveID, "Nothing left to give from "+d.GiveSet.Name)
+		return disabledSelect(d.id(wizardGiveID), "Nothing left to give from "+d.GiveSet.Name)
 	}
 	return discordgo.SelectMenu{
-		MenuType: discordgo.StringSelectMenu, CustomID: wizardGiveID,
+		MenuType: discordgo.StringSelectMenu, CustomID: d.id(wizardGiveID),
 		Placeholder: "Give: choose a piece from " + d.GiveSet.Name, Options: opts,
 	}
 }
@@ -512,9 +546,9 @@ func giveSelect(d *tradeDraft, h Holdings) discordgo.SelectMenu {
 func wantSelect(d *tradeDraft) discordgo.SelectMenu {
 	switch {
 	case len(d.Want) >= maxTradeItemsSide:
-		return disabledSelect(wizardWantID, "You're asking for the maximum of 3")
+		return disabledSelect(d.id(wizardWantID), "You're asking for the maximum of 3")
 	case d.WantSet == nil:
-		return disabledSelect(wizardWantID, "Want: choose a set first")
+		return disabledSelect(d.id(wizardWantID), "Want: choose a set first")
 	}
 	opts := make([]discordgo.SelectMenuOption, 0, len(d.WantSet.Items))
 	for _, name := range d.WantSet.Items {
@@ -523,7 +557,7 @@ func wantSelect(d *tradeDraft) discordgo.SelectMenu {
 		})
 	}
 	return discordgo.SelectMenu{
-		MenuType: discordgo.StringSelectMenu, CustomID: wizardWantID,
+		MenuType: discordgo.StringSelectMenu, CustomID: d.id(wizardWantID),
 		Placeholder: "Want: choose a piece from " + d.WantSet.Name, Options: opts,
 	}
 }

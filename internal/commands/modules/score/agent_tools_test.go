@@ -239,3 +239,20 @@ func TestAgentTools_LeaderboardLoadFailure(t *testing.T) {
 	res := m.lookupLeaderboard("guild1", "user1", "horses")
 	assert.Equal(t, "unavailable", res.Status)
 }
+
+func TestAgentTools_OnlySeeGeneralThings(t *testing.T) {
+	m, _ := newTestModule(t, nil)
+	seedCollections(t, m)
+	registerCaller(t, "sess-coll", agentctx.Caller{UserID: "asker", GuildID: "guild1"})
+
+	res := callThingsTool(t, m, "get_user_things", "sess-coll", map[string]any{"user_id": "user1"})
+	require.Equal(t, "found", res.Status)
+	for _, th := range res.Things {
+		assert.NotEqual(t, "Wet Mitten", th.Name)
+	}
+	res = callThingsTool(t, m, "get_user_things", "sess-coll", map[string]any{"user_id": "user1", "thing": "Wet Mitten"})
+	assert.Equal(t, "none", res.Status)
+
+	names := callListThingsTool(t, m, "sess-coll", map[string]any{})
+	assert.Equal(t, []string{"horses"}, names.Names)
+}

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"gamerpal/internal/commands/modules/advent"
 	"gamerpal/internal/commands/modules/agentadapter"
 	"gamerpal/internal/commands/modules/ban"
 	"gamerpal/internal/commands/modules/config"
@@ -118,6 +119,7 @@ func (h *ModuleHandler) registerModules() {
 		{"eventfeed", eventfeed.New(h.deps)},
 		{"slidepuzzle", slidepuzzle.New(h.deps)},
 		{"squads", squads.New(h.deps)},
+		{"advent", advent.New(h.deps)},
 	}
 
 	for _, m := range modules {
@@ -219,6 +221,12 @@ func (h *ModuleHandler) HandleComponentInteraction(s *discordgo.Session, i *disc
 		} else {
 			h.config.Logger.Warn("Squad interaction received but squads module not available")
 		}
+	case strings.HasPrefix(cid, "advent:"):
+		if advMod, ok := h.GetModule("advent").(*advent.Module); ok {
+			advMod.HandleComponent(s, i)
+		} else {
+			h.config.Logger.Warn("Advent interaction received but advent module not available")
+		}
 	case strings.HasPrefix(cid, "scamguard:"):
 		if scamMod, ok := h.GetModule("scamguard").(*scamguard.Module); ok {
 			scamMod.HandleComponent(s, i)
@@ -285,7 +293,13 @@ func (h *ModuleHandler) HandleAutocomplete(s *discordgo.Session, i *discordgo.In
 		if sqMod, ok := h.GetModule("squads").(*squads.Module); ok {
 			sqMod.HandleAutocomplete(s, i)
 		}
-	case "give", "take", "managethings", "leaderboard":
+	case "trade", "advent-admin":
+		if advMod, ok := h.GetModule("advent").(*advent.Module); ok {
+			advMod.HandleAutocomplete(s, i)
+		} else {
+			h.config.Logger.Warn("Autocomplete received for " + commandName + " but advent module not available")
+		}
+	case "give", "take", "managethings", "leaderboard", "score", "things":
 		if scoreMod, ok := h.GetModule("score").(*score.Module); ok {
 			scoreMod.HandleAutocomplete(s, i)
 		} else {

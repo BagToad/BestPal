@@ -64,6 +64,16 @@ const (
 	KeySlidePuzzleGridSize      = "slide_puzzle_grid_size"
 	KeySlidePuzzleRoundDuration = "slide_puzzle_round_duration"
 
+	KeyAdventEnabled        = "advent_enabled"
+	KeyAdventChannelID      = "advent_channel_id"
+	KeyAdventStartDate      = "advent_start_date"
+	KeyAdventTotalDays      = "advent_total_days"
+	KeyAdventResetTimezone  = "advent_reset_timezone"
+	KeyAdventResetHour      = "advent_reset_hour"
+	KeyAdventItemsPerDoor   = "advent_items_per_door"
+	KeyAdventPostTradeHours = "advent_post_trade_hours"
+	KeyAdventCollectionName = "advent_collection_name"
+
 	KeySquadsEnabled           = "squads_enabled"
 	KeySquadsIntroButton       = "squads_intro_button"
 	KeySquadsCategoryID        = "squads_category_id"
@@ -132,6 +142,7 @@ const (
 	CategoryAgent        Category = "Agent"
 	CategoryTrickOrTreat Category = "Trick or Treat"
 	CategoryEvents       Category = "Events"
+	CategoryAdvent       Category = "Advent Calendar"
 	CategorySlidePuzzle  Category = "Slide Puzzle"
 	CategorySquads       Category = "Squads"
 	CategoryMisc         Category = "Moderation & Misc"
@@ -147,6 +158,7 @@ var categoryOrder = []Category{
 	CategoryAgent,
 	CategoryTrickOrTreat,
 	CategoryEvents,
+	CategoryAdvent,
 	CategorySlidePuzzle,
 	CategorySquads,
 	CategoryMisc,

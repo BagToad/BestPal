@@ -67,6 +67,22 @@ func (failingStore) RenameScoreItem(string, string, string) (database.RenameResu
 	return 0, 0, errors.New("boom")
 }
 func (failingStore) WipeScoreItem(string, string) (int, error) { return 0, errors.New("boom") }
+func (failingStore) GetScoreItemsInCollection(string, string, string) ([]database.ScoreItem, error) {
+	return nil, errors.New("boom")
+}
+func (failingStore) GetScoreItemTotalsInCollection(string, string) ([]database.ScoreItem, error) {
+	return nil, errors.New("boom")
+}
+func (failingStore) GetScoreLeaderboardInCollection(string, string, string, int) (string, []database.ScoreLeaderboardEntry, error) {
+	return "", nil, errors.New("boom")
+}
+func (failingStore) GetScoreRankInCollection(string, string, string, string) (int64, int, error) {
+	return 0, 0, errors.New("boom")
+}
+func (failingStore) SuggestScoreItemNamesInCollection(string, string, string, string) ([]string, error) {
+	return nil, errors.New("boom")
+}
+func (failingStore) ListScoreCollections(string) ([]string, error) { return nil, errors.New("boom") }
 
 func newTestModule(t *testing.T, st store) (*Module, *capture) {
 	t.Helper()
@@ -514,7 +530,7 @@ func TestBuildScoreMessage_TruncatesToDiscordLimit(t *testing.T) {
 		items[idx] = database.ScoreItem{Name: strings.Repeat("x", maxThingLength), Count: math.MaxInt64}
 	}
 
-	msg := buildScoreMessage("user1", items)
+	msg := buildScoreMessage("user1", "", items)
 
 	assert.LessOrEqual(t, utf8.RuneCountInString(msg), maxMessageLength)
 	assert.True(t, strings.HasPrefix(msg, "<@user1> has:\n\n- 9223372036854775807 "))
@@ -525,7 +541,7 @@ func TestBuildScoreMessage_CountsCharactersNotBytes(t *testing.T) {
 	header := len("<@user1> has:\n")
 	// Multi-byte characters: well over 2000 bytes but exactly 2000 characters.
 	name := strings.Repeat("🦶", maxMessageLength-header-len("\n- 1 "))
-	msg := buildScoreMessage("user1", []database.ScoreItem{{Name: name, Count: 1}})
+	msg := buildScoreMessage("user1", "", []database.ScoreItem{{Name: name, Count: 1}})
 
 	assert.Equal(t, maxMessageLength, utf8.RuneCountInString(msg))
 	assert.NotContains(t, msg, "more")
@@ -535,7 +551,7 @@ func TestBuildScoreMessage_ExactFitHasNoOverflowNote(t *testing.T) {
 	header := len("<@user1> has:\n")
 	// One item whose line lands exactly on the limit.
 	name := strings.Repeat("y", maxMessageLength-header-len("\n- 1 "))
-	msg := buildScoreMessage("user1", []database.ScoreItem{{Name: name, Count: 1}})
+	msg := buildScoreMessage("user1", "", []database.ScoreItem{{Name: name, Count: 1}})
 
 	assert.Len(t, msg, maxMessageLength)
 	assert.NotContains(t, msg, "more")
@@ -820,4 +836,91 @@ func TestThingsHat_EmptyAndFailure(t *testing.T) {
 	m, c = newTestModule(t, failingStore{})
 	m.handleHat(nil, interaction("things", "someone"))
 	assert.Equal(t, "❌ Failed to reach into the hat.", c.responses[0].Data.Content)
+}
+
+func collectionOpt(name string) *discordgo.ApplicationCommandInteractionDataOption {
+	return &discordgo.ApplicationCommandInteractionDataOption{Name: "collection", Type: discordgo.ApplicationCommandOptionString, Value: name}
+}
+
+// seedCollections gives user1 general horses and holiday Wet Mittens.
+func seedCollections(t *testing.T, m *Module) {
+	t.Helper()
+	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2)))
+	db := m.store.(*database.DB)
+	_, err := db.GiveScoreItemInCollection("guild1", "user1", "Holiday 2026", "Wet Mitten", 3)
+	require.NoError(t, err)
+}
+
+func lastContent(c *capture) string {
+	return c.responses[len(c.responses)-1].Data.Content
+}
+
+func TestCollections_ScoreDefaultsToGeneralThings(t *testing.T) {
+	m, c := newTestModule(t, nil)
+	seedCollections(t, m)
+
+	m.handleScore(nil, interaction("score", "user1"))
+	assert.Contains(t, lastContent(c), "2 horses")
+	assert.NotContains(t, lastContent(c), "Wet Mitten")
+
+	m.handleScore(nil, interaction("score", "user1", collectionOpt("holiday 2026")))
+	assert.Contains(t, lastContent(c), "<@user1>'s Holiday 2026 things:")
+	assert.Contains(t, lastContent(c), "3 Wet Mitten")
+	assert.NotContains(t, lastContent(c), "horses")
+
+	m.handleScore(nil, interaction("score", "user1", collectionOpt("Nope")))
+	assert.Equal(t, discordgo.MessageFlagsEphemeral, c.responses[len(c.responses)-1].Data.Flags)
+	assert.Contains(t, lastContent(c), "no collection called Nope")
+}
+
+func TestCollections_LeaderboardAndHat(t *testing.T) {
+	m, c := newTestModule(t, nil)
+	seedCollections(t, m)
+
+	m.handleLeaderboard(nil, interaction("leaderboard", "user2", thingOpt("wet mitten")))
+	assert.Contains(t, lastContent(c), "Nobody has any")
+
+	m.handleLeaderboard(nil, interaction("leaderboard", "user2", thingOpt("wet mitten"), collectionOpt("Holiday 2026")))
+	assert.Contains(t, lastContent(c), "Leaderboard for Wet Mitten (Holiday 2026):")
+	assert.Contains(t, lastContent(c), "<@user1> — 3")
+
+	m.handleHat(nil, interaction("things", "user2"))
+	assert.Contains(t, lastContent(c), "horses")
+	m.handleHat(nil, interaction("things", "user2", collectionOpt("Holiday 2026")))
+	assert.Contains(t, lastContent(c), "Wet Mitten")
+	assert.NotContains(t, lastContent(c), "horses")
+}
+
+func TestCollections_Autocomplete(t *testing.T) {
+	m, c := newTestModule(t, nil)
+	seedCollections(t, m)
+
+	ac := func(command string, opts ...*discordgo.ApplicationCommandInteractionDataOption) []string {
+		i := interaction(command, "user2", opts...)
+		i.Type = discordgo.InteractionApplicationCommandAutocomplete
+		m.HandleAutocomplete(nil, i)
+		var names []string
+		for _, ch := range c.responses[len(c.responses)-1].Data.Choices {
+			names = append(names, ch.Name)
+		}
+		return names
+	}
+	focused := func(o *discordgo.ApplicationCommandInteractionDataOption) *discordgo.ApplicationCommandInteractionDataOption {
+		o.Focused = true
+		return o
+	}
+
+	assert.Equal(t, []string{"Holiday 2026"}, ac("score", focused(collectionOpt("holi"))))
+	assert.Empty(t, ac("score", focused(collectionOpt("zzz"))))
+	assert.Equal(t, []string{"horses"}, ac("leaderboard", focused(thingOpt(""))))
+	assert.Equal(t, []string{"Wet Mitten"}, ac("leaderboard", focused(thingOpt("")), collectionOpt("Holiday 2026")))
+}
+
+func TestCollections_ModToolsStayOnGeneralThings(t *testing.T) {
+	m, _ := newTestModule(t, nil)
+	seedCollections(t, m)
+	m.handleTake(nil, interaction("take", "mod1", userOpt("user1"), thingOpt("Wet Mitten")))
+	items, err := m.store.GetScoreItemsInCollection("guild1", "user1", "Holiday 2026")
+	require.NoError(t, err)
+	assert.Equal(t, []database.ScoreItem{{Name: "Wet Mitten", Count: 3}}, items)
 }

@@ -516,6 +516,103 @@ func (gc *GuildConfig) GetSlidePuzzleRoundDuration() time.Duration {
 	return d
 }
 
+// Advent calendar
+// -----
+
+// Advent calendar defaults and bounds.
+const (
+	AdventDefaultStartDate      = "2026-12-01"
+	AdventDefaultTotalDays      = 25
+	AdventMinTotalDays          = 1
+	AdventMaxTotalDays          = 31
+	AdventDefaultTimezone       = "UTC"
+	AdventDefaultItemsPerDoor   = 5
+	AdventMinItemsPerDoor       = 2
+	AdventMaxItemsPerDoor       = 20
+	AdventDefaultPostTradeHours = 48
+	AdventMaxPostTradeHours     = 168
+	AdventDefaultCollection     = "Holiday 2026"
+	AdventMaxCollectionLen      = 60
+	adventDateLayout            = "2006-01-02"
+)
+
+// GetAdventEnabled reports whether doors, trades and bonus claims are live.
+func (gc *GuildConfig) GetAdventEnabled() bool {
+	return gc.resolveBool(KeyAdventEnabled)
+}
+
+// GetAdventChannelID returns the channel the calendar panel lives in.
+func (gc *GuildConfig) GetAdventChannelID() string {
+	return gc.resolveString(KeyAdventChannelID)
+}
+
+// GetAdventResetLocation returns the timezone daily doors reset in. Invalid
+// zones fall back to UTC.
+func (gc *GuildConfig) GetAdventResetLocation() *time.Location {
+	loc, err := time.LoadLocation(strings.TrimSpace(gc.resolveString(KeyAdventResetTimezone)))
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// GetAdventResetHour returns the local hour (0–23) doors reset at.
+func (gc *GuildConfig) GetAdventResetHour() int {
+	n, ok := gc.resolveInt(KeyAdventResetHour)
+	if !ok || n < 0 || n > 23 {
+		return 0
+	}
+	return n
+}
+
+// GetAdventStartDate returns the calendar date Day 1 begins on (midnight in
+// the reset timezone). Invalid dates fall back to the default.
+func (gc *GuildConfig) GetAdventStartDate() time.Time {
+	loc := gc.GetAdventResetLocation()
+	t, err := time.ParseInLocation(adventDateLayout, strings.TrimSpace(gc.resolveString(KeyAdventStartDate)), loc)
+	if err != nil {
+		t, _ = time.ParseInLocation(adventDateLayout, AdventDefaultStartDate, loc)
+	}
+	return t
+}
+
+// GetAdventTotalDays returns how many doors the calendar has.
+func (gc *GuildConfig) GetAdventTotalDays() int {
+	n, ok := gc.resolveInt(KeyAdventTotalDays)
+	if !ok || n < AdventMinTotalDays || n > AdventMaxTotalDays {
+		return AdventDefaultTotalDays
+	}
+	return n
+}
+
+// GetAdventItemsPerDoor returns how many items a daily door gives.
+func (gc *GuildConfig) GetAdventItemsPerDoor() int {
+	n, ok := gc.resolveInt(KeyAdventItemsPerDoor)
+	if !ok || n < AdventMinItemsPerDoor || n > AdventMaxItemsPerDoor {
+		return AdventDefaultItemsPerDoor
+	}
+	return n
+}
+
+// GetAdventPostTradeHours returns how long trading stays open after the
+// final day ends.
+func (gc *GuildConfig) GetAdventPostTradeHours() int {
+	n, ok := gc.resolveInt(KeyAdventPostTradeHours)
+	if !ok || n < 0 || n > AdventMaxPostTradeHours {
+		return AdventDefaultPostTradeHours
+	}
+	return n
+}
+
+// GetAdventCollectionName returns the /score collection soulbound duds live in.
+func (gc *GuildConfig) GetAdventCollectionName() string {
+	name := strings.TrimSpace(gc.resolveString(KeyAdventCollectionName))
+	if name == "" || len([]rune(name)) > AdventMaxCollectionLen {
+		return AdventDefaultCollection
+	}
+	return name
+}
+
 // Squads
 // -----
 

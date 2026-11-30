@@ -31,6 +31,53 @@ func ValidateNonNegativeInt(s string) error {
 	return nil
 }
 
+// ValidateIntRange returns a validator that accepts an integer in [lo, hi].
+func ValidateIntRange(lo, hi int) func(string) error {
+	return func(s string) error {
+		n, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil {
+			return fmt.Errorf("must be a whole number")
+		}
+		if n < lo || n > hi {
+			return fmt.Errorf("must be between %d and %d", lo, hi)
+		}
+		return nil
+	}
+}
+
+// ValidateDate accepts a calendar date written YYYY-MM-DD.
+func ValidateDate(s string) error {
+	if _, err := time.Parse(adventDateLayout, strings.TrimSpace(s)); err != nil {
+		return fmt.Errorf("must be a date like 2026-12-01")
+	}
+	return nil
+}
+
+// ValidateTimezone accepts an IANA timezone name such as America/New_York.
+func ValidateTimezone(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return fmt.Errorf("must be a timezone like UTC or America/New_York")
+	}
+	if _, err := time.LoadLocation(s); err != nil {
+		return fmt.Errorf("must be a timezone like UTC or America/New_York")
+	}
+	return nil
+}
+
+// ValidateCollectionName accepts a non-empty /score collection name of at
+// most AdventMaxCollectionLen characters.
+func ValidateCollectionName(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return fmt.Errorf("must not be empty")
+	}
+	if len([]rune(s)) > AdventMaxCollectionLen {
+		return fmt.Errorf("must be at most %d characters", AdventMaxCollectionLen)
+	}
+	return nil
+}
+
 // ValidateBool accepts a parseable boolean.
 func ValidateBool(s string) error {
 	if _, err := strconv.ParseBool(strings.TrimSpace(s)); err != nil {

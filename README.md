@@ -18,9 +18,12 @@ environment (see `config.example.yaml`).
 | `/intro` | Find a user's intro forum post |
 | `/game-thread` | Autocomplete search for LFG game threads |
 | `/lfg now` | Mark yourself as "Looking NOW" inside an LFG thread |
-| `/score` | See what someone has |
-| `/leaderboard` | See who has the most of something |
-| `/things` | Pull 3 random things out of the hat |
+| `/score` | See what someone has (optional `collection`, e.g. `Holiday 2026`) |
+| `/leaderboard` | See who has the most of something (optional `collection`) |
+| `/things` | Pull 3 random things out of the hat (optional `collection`) |
+| `/advent` | See your Advent Calendar set progress (`detailed: true` for your full inventory) |
+| `/advent-leaderboard` | Advent Calendar standings (points stay secret until the event ends), Top Dud Collector and server totals |
+| `/trade` | Build an Advent Calendar trade offer in a private form (pick a player, up to 3 set pieces per side), then post it publicly |
 | `/bucket` | Check a trick-or-treat bucket (candy, souvenirs, buffs) |
 | `/candy-leaderboard` | See who has the most candy and souvenirs |
 | `/coinflip` | Flip a coin: 🫃 or 🫄 |
@@ -32,6 +35,8 @@ environment (see `config.example.yaml`).
 | `/say` | Send an anonymous message to a channel |
 | `/candy add` / `/candy remove` | Add or remove trick-or-treat candies in someone's bucket (never below zero) |
 | `/candy-export` | Export everyone's candy, souvenirs, buffs/debuffs and trick-or-treat stats as a CSV (one row per person) |
+| `/advent-admin` | Advent Calendar: `setup-panel` (Manage Server), `grant-door`, `drop-bonus`, `adjust-item`, `debug-advance-day` / `debug-reset` (Administrator) |
+| `/advent-export` | Export Advent Calendar standings, sets, duds and door/trade stats as a CSV |
 | `/schedulesay` | Schedule an anonymous message |
 | `/listscheduledsays` | List next scheduled messages |
 | `/cancelscheduledsay` | Cancel a scheduled message by ID |

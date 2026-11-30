@@ -592,7 +592,7 @@ func (m *Module) showCollection(s *discordgo.Session, i *discordgo.InteractionCr
 	}
 	embed := collectionEmbed(h)
 	if detailed {
-		embed = inventoryEmbed(userID, h)
+		embed = inventoryEmbed(h)
 	}
 	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -688,12 +688,11 @@ func collectionEmbed(h Holdings) *discordgo.MessageEmbed {
 
 // inventoryEmbed is /advent detailed: every item held, grouped by set, with
 // how many copies of each set are completed.
-func inventoryEmbed(userID string, h Holdings) *discordgo.MessageEmbed {
+func inventoryEmbed(h Holdings) *discordgo.MessageEmbed {
 	sc := scoreHoldings(h)
 	embed := &discordgo.MessageEmbed{
-		Title:       "🎒 Holiday Inventory",
-		Description: fmt.Sprintf("<@%s> · **%s** from **%d** completed sets", userID, pluralPts(sc.Points), sc.Sets),
-		Color:       festiveColor,
+		Title: "🎒 Holiday Inventory",
+		Color: festiveColor,
 	}
 	var untouched []string
 	for _, s := range sets {

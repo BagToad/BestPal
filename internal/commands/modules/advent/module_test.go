@@ -903,6 +903,7 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	assert.Equal(t, discordgo.MessageFlagsEphemeral, inv.Flags)
 	ie := inv.Embeds[0]
 	assert.Equal(t, "🎒 Holiday Inventory", ie.Title)
+	assert.Empty(t, ie.Description, "no mention or points line")
 	assert.Equal(t, "❤️ Holiday Candies · Sets completed: 1", ie.Fields[0].Name)
 	assert.Equal(t, "3x - Candy Cane\n1x - Chocolate Orange\n1x - Peppermint Bark\n2x - Ribbon Candy", ie.Fields[0].Value)
 	assert.Equal(t, "🤎 Cozy Hot Drinks · Sets completed: 0", ie.Fields[1].Name)

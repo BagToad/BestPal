@@ -730,7 +730,7 @@ func inventoryEmbed(userID string, h Holdings) *discordgo.MessageEmbed {
 			untouched = append(untouched, label)
 			continue
 		}
-		title := fmt.Sprintf("%s %dx - %s", label, done, s.Name)
+		title := fmt.Sprintf("%s %s · Sets completed: %d", label, s.Name, done)
 		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
 			Name:  title,
 			Value: truncateField(strings.Join(lines, "\n")),
@@ -754,7 +754,6 @@ func inventoryEmbed(userID string, h Holdings) *discordgo.MessageEmbed {
 			Value: truncateField(strings.Join(duds, "\n")),
 		})
 	}
-	embed.Footer = &discordgo.MessageEmbedFooter{Text: "The number by each set is how many you've completed."}
 	return embed
 }
 

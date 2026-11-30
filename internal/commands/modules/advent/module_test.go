@@ -572,9 +572,10 @@ func TestTradeWizard(t *testing.T) {
 	r := lastResponse(t, c)
 	assert.Equal(t, discordgo.MessageFlagsEphemeral, r.Data.Flags)
 	desc := r.Data.Embeds[0].Description
-	assert.Contains(t, desc, "❤️ - need Chocolate Orange, Peppermint Bark, and Ribbon Candy")
-	assert.Contains(t, desc, "🤎 - need Hot Cocoa with Marshmallows")
-	assert.Contains(t, desc, "💚 - need ")
+	assert.Contains(t, desc, "❤️ Holiday Candies: ❤️🩶🩶🩶\n-# Collected: Candy Cane\n-# *Missing: Chocolate Orange, Peppermint Bark, Ribbon Candy*")
+	assert.Contains(t, desc, "🤎 Cozy Hot Drinks: 🤎🤎🤎🩶\n-# Collected: Spiced Apple Cider, Eggnog, Peppermint Mocha\n-# *Missing: Hot Cocoa with Marshmallows*")
+	assert.Contains(t, desc, "💚 Tree Ornaments: 🩶🩶🩶🩶🩶\n-# *Missing: Glass Bauble, ")
+	assert.LessOrEqual(t, len([]rune(desc)), 4096)
 	rows := r.Data.Components
 	require.Len(t, rows, 5)
 	sel := func(row int) discordgo.SelectMenu {
@@ -830,9 +831,9 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	assert.Equal(t, discordgo.MessageFlagsEphemeral, inv.Flags)
 	ie := inv.Embeds[0]
 	assert.Equal(t, "🎒 Holiday Inventory", ie.Title)
-	assert.Equal(t, "❤️ 1x - Holiday Candies", ie.Fields[0].Name)
+	assert.Equal(t, "❤️ Holiday Candies · Sets completed: 1", ie.Fields[0].Name)
 	assert.Equal(t, "3x - Candy Cane\n1x - Chocolate Orange\n1x - Peppermint Bark\n2x - Ribbon Candy", ie.Fields[0].Value)
-	assert.Equal(t, "🤎 0x - Cozy Hot Drinks", ie.Fields[1].Name)
+	assert.Equal(t, "🤎 Cozy Hot Drinks · Sets completed: 0", ie.Fields[1].Name)
 	assert.Equal(t, "1x - Eggnog", ie.Fields[1].Value)
 	assert.Equal(t, "Not started", ie.Fields[2].Name)
 	assert.Contains(t, ie.Fields[2].Value, "💜✨")

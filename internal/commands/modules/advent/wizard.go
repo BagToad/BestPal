@@ -323,33 +323,28 @@ func setIcon(s *Set) string {
 	return s.Color
 }
 
-// joinAnd joins names as "A", "A and B" or "A, B, and C".
-func joinAnd(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	case 2:
-		return items[0] + " and " + items[1]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + ", and " + items[len(items)-1]
-}
-
-// stillNeeded lists, per set, the pieces needed for its next copy.
-func stillNeeded(h Holdings) string {
-	var lines []string
+// setProgress shows each set like /advent's rows, plus which pieces are
+// collected and missing toward its next copy.
+func setProgress(h Holdings) string {
+	var blocks []string
 	for _, s := range sets {
 		n := completedCopies(h, s)
-		var need []string
+		var have, need []string
 		for _, name := range s.Items {
-			if held(h, name) <= n {
+			if held(h, name) > n {
+				have = append(have, name)
+			} else {
 				need = append(need, name)
 			}
 		}
-		lines = append(lines, fmt.Sprintf("%s - need %s", setIcon(s), joinAnd(need)))
+		lines := []string{fmt.Sprintf("%s %s: %s", setIcon(s), s.Name, progressHearts(h, s))}
+		if len(have) > 0 {
+			lines = append(lines, "-# Collected: "+strings.Join(have, ", "))
+		}
+		lines = append(lines, "-# *Missing: "+strings.Join(need, ", ")+"*")
+		blocks = append(blocks, strings.Join(lines, "\n"))
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(blocks, "\n\n")
 }
 
 func wizardItemList(items []*Item) string {
@@ -378,7 +373,7 @@ func wizardView(d *tradeDraft, h Holdings) (*discordgo.MessageEmbed, []discordgo
 	}
 	desc = append(desc,
 		"Pick who you're trading with, then add up to 3 pieces on each side. Browse a set to choose what you want.",
-		"", "**What you still need**", stillNeeded(h))
+		"", setProgress(h))
 	if len(d.Give) > 0 {
 		after := applyItems(h, names(d.Give), -1)
 		for _, c := range losses(setChanges(h, after)) {

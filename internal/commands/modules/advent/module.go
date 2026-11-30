@@ -504,7 +504,6 @@ func revealMessage(res database.AdventOpenResult, roll Roll, today int, before, 
 	for _, c := range gains(setChanges(before, after)) {
 		fmt.Fprintf(&b, "\n🎉 Completed %s (+%s)!", c.Set.Label(), pluralPts(c.PointDelta()))
 	}
-	fmt.Fprintf(&b, "\n\nYou now have **%s**.", pluralPts(scoreHoldings(after).Points))
 
 	var ready []string
 	for d, claimed := range res.Claimed {
@@ -521,7 +520,7 @@ func revealMessage(res database.AdventOpenResult, roll Roll, today int, before, 
 		ready = append(ready, fmt.Sprintf("%d %s", res.BonusDoorsAvailable, doors))
 	}
 	if len(ready) > 0 {
-		fmt.Fprintf(&b, "\nYou also have %s ready. Click **Open Door** again!", strings.Join(ready, " and "))
+		fmt.Fprintf(&b, "\n\nYou also have %s ready. Click **Open Door** again!", strings.Join(ready, " and "))
 	}
 	return b.String()
 }

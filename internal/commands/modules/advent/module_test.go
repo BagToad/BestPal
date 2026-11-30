@@ -364,6 +364,7 @@ func TestDoorFlow(t *testing.T) {
 	m.HandleComponent(m.session, click(openDoorID, "bob"))
 	m.HandleComponent(m.session, click(openDoorID, "bob"))
 	assert.Contains(t, lastResponse(t, c).Data.Content, "You opened a **Bonus Door**")
+	assert.NotContains(t, lastResponse(t, c).Data.Content, "You now have")
 	entries, err := db.AdventLogEntries("guild1", 6)
 	require.NoError(t, err)
 	require.Len(t, entries, 3)
@@ -1010,4 +1011,19 @@ func TestDropEmbedDoesNotPointElsewhere(t *testing.T) {
 	e := dropEmbed(database.AdventBonusDrop{Label: "Bonus Door", Active: true, ExpiresAt: testNow.Add(time.Hour)})
 	assert.Contains(t, e.Description, "Claim Bonus Door")
 	assert.NotContains(t, e.Description, "<#")
+}
+
+func TestRevealMessageNoPointTotal(t *testing.T) {
+	before := Holdings{itemKey("Candy Cane"): 1, itemKey("Chocolate Orange"): 1, itemKey("Peppermint Bark"): 1}
+	after := Holdings{itemKey("Candy Cane"): 1, itemKey("Chocolate Orange"): 1, itemKey("Peppermint Bark"): 1, itemKey("Ribbon Candy"): 1}
+	res := database.AdventOpenResult{Door: database.AdventDoor{Kind: database.AdventDoorDaily, Day: 3}, Claimed: map[int]bool{}}
+	roll := Roll{Items: []*Item{lookupItem("Ribbon Candy")}}
+
+	msg := revealMessage(res, roll, 3, before, after)
+	assert.Contains(t, msg, "🎉 Completed ❤️ **Holiday Candies** (+1 pt)!")
+	assert.NotContains(t, msg, "You now have")
+
+	msg = revealMessage(res, roll, 3, after, after)
+	assert.NotContains(t, msg, "Completed")
+	assert.NotContains(t, msg, "pt")
 }

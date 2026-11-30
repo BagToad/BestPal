@@ -681,7 +681,7 @@ func collectionEmbed(h Holdings) *discordgo.MessageEmbed {
 		Fields: []*discordgo.MessageEmbedField{
 			{Name: "Legend", Value: truncateField(legendText())},
 		},
-		Footer: &discordgo.MessageEmbedFooter{Text: "Run /advent detailed: True to see every item you have."},
+		Footer: &discordgo.MessageEmbedFooter{Text: "Run /advent detailed: True OR click \"My Inventory\" to see every item you have"},
 	}
 }
 

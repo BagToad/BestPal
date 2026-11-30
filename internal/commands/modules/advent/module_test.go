@@ -892,7 +892,7 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	assert.NotContains(t, e.Title+e.Description+e.Fields[0].Value+e.Footer.Text, "🥑", "progress doesn't mention duds")
 	assert.NotContains(t, strings.ToLower(e.Description+e.Fields[0].Value), "dud")
 	assert.LessOrEqual(t, len([]rune(e.Description)), 4096)
-	assert.Contains(t, e.Footer.Text, "/advent detailed: True")
+	assert.Equal(t, "Run /advent detailed: True OR click \"My Inventory\" to see every item you have", e.Footer.Text)
 	for _, f := range e.Fields {
 		assert.LessOrEqual(t, len([]rune(f.Value)), maxFieldLen)
 	}

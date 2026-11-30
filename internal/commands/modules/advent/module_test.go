@@ -112,6 +112,37 @@ func pick(customID, userID string, values ...string) *discordgo.InteractionCreat
 	return i
 }
 
+// componentText joins every text display in a components-v2 message.
+func componentText(cs []discordgo.MessageComponent) string {
+	var out []string
+	for _, c := range cs {
+		switch v := c.(type) {
+		case discordgo.TextDisplay:
+			out = append(out, v.Content)
+		case discordgo.Container:
+			out = append(out, componentText(v.Components))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// findComponent finds a select or button by custom ID.
+func findComponent(t *testing.T, cs []discordgo.MessageComponent, id string) discordgo.MessageComponent {
+	t.Helper()
+	for _, c := range cs {
+		if row, ok := c.(discordgo.ActionsRow); ok {
+			for _, x := range row.Components {
+				if (x.Type() == discordgo.ButtonComponent && x.(discordgo.Button).CustomID == id) ||
+					(x.Type() != discordgo.ButtonComponent && x.(discordgo.SelectMenu).CustomID == id) {
+					return x
+				}
+			}
+		}
+	}
+	t.Fatalf("no component %q", id)
+	return nil
+}
+
 // offerTrade sends an offer through the /trade wizard.
 func offerTrade(t *testing.T, m *Module, from, to string, gives, wants []string) {
 	t.Helper()
@@ -532,7 +563,7 @@ func TestTradeValidation(t *testing.T) {
 	notice := func() string {
 		r := lastResponse(t, c)
 		require.Equal(t, discordgo.InteractionResponseUpdateMessage, r.Type)
-		return r.Data.Embeds[0].Description
+		return componentText(r.Data.Components)
 	}
 	m.HandleComponent(m.session, pick(wizardUserID, "alice", "alice"))
 	assert.Contains(t, notice(), "yourself")
@@ -575,68 +606,71 @@ func TestTradeWizard(t *testing.T) {
 
 	m.handleTrade(m.session, command("trade", "alice", 0))
 	r := lastResponse(t, c)
-	assert.Equal(t, discordgo.MessageFlagsEphemeral, r.Data.Flags)
-	desc := r.Data.Embeds[0].Description
+	assert.Equal(t, discordgo.MessageFlagsEphemeral|discordgo.MessageFlagsIsComponentsV2, r.Data.Flags)
+	desc := componentText(r.Data.Components)
 	assert.Contains(t, desc, "❤️ Holiday Candies: ❤️🩶🩶🩶\n-# Collected: Candy Cane\n-# *Missing: Chocolate Orange, Peppermint Bark, Ribbon Candy*")
 	assert.Contains(t, desc, "🤎 Cozy Hot Drinks: 🤎🤎🤎🩶\n-# Collected: Spiced Apple Cider, Eggnog, Peppermint Mocha\n-# *Missing: Hot Cocoa with Marshmallows*")
 	assert.Contains(t, desc, "💚 Tree Ornaments: 🩶🩶🩶🩶🩶\n-# *Missing: Glass Bauble, ")
-	assert.LessOrEqual(t, len([]rune(desc)), 4096)
-	sel := func(row int) discordgo.SelectMenu {
-		return lastResponse(t, c).Data.Components[row].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+	assert.LessOrEqual(t, len([]rune(desc)), 4000, "components v2 text limit")
+	sel := func(id string) discordgo.SelectMenu {
+		return findComponent(t, lastResponse(t, c).Data.Components, id).(discordgo.SelectMenu)
 	}
-	button := func(row, col int) discordgo.Button {
-		return lastResponse(t, c).Data.Components[row].(discordgo.ActionsRow).Components[col].(discordgo.Button)
+	button := func(id string) discordgo.Button {
+		return findComponent(t, lastResponse(t, c).Data.Components, id).(discordgo.Button)
 	}
+	text := func() string { return componentText(lastResponse(t, c).Data.Components) }
 
 	// Step 1: who, then a set and a piece to give.
-	require.Len(t, lastResponse(t, c).Data.Components, 4)
-	assert.Equal(t, discordgo.UserSelectMenu, sel(0).MenuType)
-	require.Len(t, sel(1).Options, 2, "only sets alice can give from")
-	assert.Equal(t, "Holiday Candies", sel(1).Options[0].Label)
-	assert.Equal(t, "You have 2 to give", sel(1).Options[0].Description)
-	assert.True(t, sel(2).Disabled, "pieces wait for a set")
-	assert.True(t, button(3, 0).Disabled, "next waits for a player and a give")
+	assert.Contains(t, text(), "Step 1 of 2")
+	assert.Contains(t, text(), wizardHint)
+	assert.Equal(t, discordgo.UserSelectMenu, sel(wizardUserID).MenuType)
+	require.Len(t, sel(wizardGiveSetID).Options, 2, "only sets alice can give from")
+	assert.Equal(t, "Holiday Candies", sel(wizardGiveSetID).Options[0].Label)
+	assert.Equal(t, "You have 2 to give", sel(wizardGiveSetID).Options[0].Description)
+	assert.True(t, sel(wizardGiveID).Disabled, "pieces wait for a set")
+	assert.True(t, button(wizardNextID).Disabled, "next waits for a player and a give")
 
 	m.HandleComponent(m.session, pick(wizardUserID, "alice", "bob"))
-	assert.Equal(t, "bob", sel(0).DefaultValues[0].ID)
+	assert.Equal(t, "bob", sel(wizardUserID).DefaultValues[0].ID)
 	m.HandleComponent(m.session, pick(wizardGiveSetID, "alice", "cozy_hot_drinks"))
-	assert.True(t, sel(1).Options[1].Default, "the chosen set stays selected")
+	assert.True(t, sel(wizardGiveSetID).Options[1].Default, "the chosen set stays selected")
 	var gives []string
-	for _, o := range sel(2).Options {
+	for _, o := range sel(wizardGiveID).Options {
 		gives = append(gives, o.Value)
 	}
 	assert.Equal(t, []string{"Spiced Apple Cider", "Eggnog", "Peppermint Mocha"}, gives)
 	m.HandleComponent(m.session, pick(wizardGiveID, "alice", "Eggnog"))
-	assert.Len(t, sel(2).Options, 2, "a given piece leaves the list")
-	assert.False(t, button(3, 0).Disabled)
+	assert.Len(t, sel(wizardGiveID).Options, 2, "a given piece leaves the list")
+	assert.False(t, button(wizardNextID).Disabled)
 
 	// Step 2: wants come from the full catalog, a set at a time.
 	m.HandleComponent(m.session, click(wizardNextID, "alice"))
-	require.Len(t, lastResponse(t, c).Data.Components, 3)
-	assert.Len(t, sel(0).Options, len(sets))
-	assert.True(t, sel(1).Disabled)
-	assert.True(t, button(2, 1).Disabled, "send waits for a want")
+	assert.Contains(t, text(), "Step 2 of 2")
+	assert.Contains(t, text(), wizardHint)
+	assert.Len(t, sel(wizardWantSetID).Options, len(sets))
+	assert.True(t, sel(wizardWantID).Disabled)
+	assert.True(t, button(wizardSendID).Disabled, "send waits for a want")
 	m.HandleComponent(m.session, pick(wizardWantSetID, "alice", "tree_ornaments"))
 	var wants []string
-	for _, o := range sel(1).Options {
+	for _, o := range sel(wizardWantID).Options {
 		wants = append(wants, o.Value)
 	}
 	assert.Equal(t, []string{"Glass Bauble", "Tinsel Garland", "Popcorn String", "Wooden Nutcracker", "Star Tree Topper"}, wants)
 	for range 4 {
 		m.HandleComponent(m.session, pick(wizardWantID, "alice", "Glass Bauble"))
 	}
-	assert.Contains(t, lastResponse(t, c).Data.Embeds[0].Description, "up to 3")
-	assert.True(t, sel(1).Disabled)
+	assert.Contains(t, text(), "up to 3")
+	assert.True(t, sel(wizardWantID).Disabled)
 	m.HandleComponent(m.session, click(wizardClrWantID, "alice"))
-	assert.True(t, button(2, 1).Disabled)
+	assert.True(t, button(wizardSendID).Disabled)
 	m.HandleComponent(m.session, click(wizardBackID, "alice"))
-	assert.Len(t, lastResponse(t, c).Data.Components, 4, "back to step 1, picks kept")
-	assert.Contains(t, lastResponse(t, c).Data.Embeds[0].Fields[1].Value, "Eggnog")
+	assert.Contains(t, text(), "Step 1 of 2", "back to step 1")
+	assert.Contains(t, text(), "**Eggnog**", "picks kept")
 	m.HandleComponent(m.session, click(wizardNextID, "alice"))
 	m.HandleComponent(m.session, pick(wizardWantID, "alice", "Glass Bauble"))
 
 	m.HandleComponent(m.session, click(wizardSendID, "alice"))
-	assert.Contains(t, lastResponse(t, c).Data.Content, "Offer sent to <@bob>")
+	assert.Contains(t, text(), "Offer sent to <@bob>")
 	require.Len(t, c.sent, 1)
 	assert.Equal(t, "chan1", c.sentTo[0])
 	tr, _, err := db.GetAdventTrade(1)
@@ -645,10 +679,10 @@ func TestTradeWizard(t *testing.T) {
 
 	// The draft is gone once sent, and cancel discards a fresh one.
 	m.HandleComponent(m.session, click(wizardSendID, "alice"))
-	assert.Contains(t, lastResponse(t, c).Data.Content, "expired")
+	assert.Contains(t, text(), "expired")
 	m.handleTrade(m.session, command("trade", "alice", 0))
 	m.HandleComponent(m.session, click(wizardCancelID, "alice"))
-	assert.Contains(t, lastResponse(t, c).Data.Content, "discarded")
+	assert.Contains(t, text(), "discarded")
 }
 
 func TestTradeAcceptAndConfirm(t *testing.T) {

@@ -103,13 +103,11 @@ func (m *Module) handleTrade(s *discordgo.Session, i *discordgo.InteractionCreat
 		return
 	}
 	d := m.newDraft(i.GuildID, userID)
-	embed, components := wizardView(d, h)
 	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Flags:           discordgo.MessageFlagsEphemeral,
-			Embeds:          []*discordgo.MessageEmbed{embed},
-			Components:      components,
+			Flags:           discordgo.MessageFlagsEphemeral | discordgo.MessageFlagsIsComponentsV2,
+			Components:      wizardView(d, h),
 			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
 	}); err != nil {
@@ -130,27 +128,17 @@ func (m *Module) handleWizard(s *discordgo.Session, i *discordgo.InteractionCrea
 	userID := invokerID(i)
 	d := m.draft(i.GuildID, userID)
 	if d == nil {
-		m.updateWizard(s, i, &discordgo.InteractionResponseData{
-			Content:    "⌛ This trade form expired. Run `/trade` again.",
-			Embeds:     []*discordgo.MessageEmbed{},
-			Components: []discordgo.MessageComponent{},
-		})
+		m.endWizard(s, i, "⌛ This trade form expired. Run `/trade` again.")
 		return
 	}
 	if cid == wizardCancelID {
 		m.dropDraft(i.GuildID, userID)
-		m.updateWizard(s, i, &discordgo.InteractionResponseData{
-			Content:    "🚫 Trade offer discarded.",
-			Embeds:     []*discordgo.MessageEmbed{},
-			Components: []discordgo.MessageComponent{},
-		})
+		m.endWizard(s, i, "🚫 Trade offer discarded.")
 		return
 	}
 	if msg := m.tradingClosed(i.GuildID); msg != "" {
 		m.dropDraft(i.GuildID, userID)
-		m.updateWizard(s, i, &discordgo.InteractionResponseData{
-			Content: msg, Embeds: []*discordgo.MessageEmbed{}, Components: []discordgo.MessageComponent{},
-		})
+		m.endWizard(s, i, msg)
 		return
 	}
 	h, err := m.holdingsFor(i.GuildID, userID)
@@ -220,19 +208,27 @@ func (m *Module) handleWizard(s *discordgo.Session, i *discordgo.InteractionCrea
 		m.sendDraft(s, i, d, h)
 		return
 	}
-	embed, components := wizardView(d, h)
-	m.updateWizard(s, i, &discordgo.InteractionResponseData{
-		Embeds: []*discordgo.MessageEmbed{embed}, Components: components,
-	})
+	m.updateWizard(s, i, wizardView(d, h))
 }
 
-func (m *Module) updateWizard(s *discordgo.Session, i *discordgo.InteractionCreate, data *discordgo.InteractionResponseData) {
-	data.AllowedMentions = &discordgo.MessageAllowedMentions{}
+// updateWizard redraws the form. It uses Discord's newer component layout,
+// which allows text below the menus.
+func (m *Module) updateWizard(s *discordgo.Session, i *discordgo.InteractionCreate, components []discordgo.MessageComponent) {
 	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseUpdateMessage, Data: data,
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{
+			Flags:           discordgo.MessageFlagsIsComponentsV2,
+			Components:      components,
+			AllowedMentions: &discordgo.MessageAllowedMentions{},
+		},
 	}); err != nil {
 		m.config.Logger.Errorf("advent: failed to update trade wizard: %v", err)
 	}
+}
+
+// endWizard replaces the form with a closing line.
+func (m *Module) endWizard(s *discordgo.Session, i *discordgo.InteractionCreate, text string) {
+	m.updateWizard(s, i, []discordgo.MessageComponent{discordgo.TextDisplay{Content: text}})
 }
 
 func setByID(id string) *Set {
@@ -261,10 +257,7 @@ func (m *Module) sendDraft(s *discordgo.Session, i *discordgo.InteractionCreate,
 	proposerID := invokerID(i)
 	retry := func(notice string) {
 		d.Notice = notice
-		embed, components := wizardView(d, ph)
-		m.updateWizard(s, i, &discordgo.InteractionResponseData{
-			Embeds: []*discordgo.MessageEmbed{embed}, Components: components,
-		})
+		m.updateWizard(s, i, wizardView(d, ph))
 	}
 	if d.TargetID == "" || len(d.Give) == 0 || len(d.Want) == 0 {
 		retry("❌ Pick a player and at least one piece on each side.")
@@ -313,11 +306,7 @@ func (m *Module) sendDraft(s *discordgo.Session, i *discordgo.InteractionCreate,
 		m.config.Logger.Errorf("advent: failed to save trade card message: %v", err)
 	}
 	m.dropDraft(i.GuildID, proposerID)
-	m.updateWizard(s, i, &discordgo.InteractionResponseData{
-		Content:    fmt.Sprintf("✅ Offer sent to <@%s>!", d.TargetID),
-		Embeds:     []*discordgo.MessageEmbed{},
-		Components: []discordgo.MessageComponent{},
-	})
+	m.endWizard(s, i, fmt.Sprintf("✅ Offer sent to <@%s>!", d.TargetID))
 }
 
 // setIcon is a set's colour, plus the sparkle for high-value sets.
@@ -367,44 +356,51 @@ func wizardItemList(items []*Item) string {
 	return strings.Join(out, "\n")
 }
 
-func wizardView(d *tradeDraft, h Holdings) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
+// wizardHint sits under the menus so the 3-per-side limit is obvious.
+const wizardHint = "-# You can add up to 3 pieces you give and 3 pieces you want."
+
+func wizardView(d *tradeDraft, h Holdings) []discordgo.MessageComponent {
 	target := "*pick someone below*"
 	if d.TargetID != "" {
 		target = "<@" + d.TargetID + ">"
 	}
-	var desc []string
+	head := []string{"## 🔄 New Trade Offer"}
 	if d.Notice != "" {
-		desc = append(desc, d.Notice, "")
+		head = append(head, d.Notice)
 	}
-	step := "**Step 1 of 2:** Choose who you're trading with, then pick a set and a piece to give. Add up to 3."
+	step := "**Step 1 of 2:** Choose who you're trading with, then pick a set and a piece to give."
 	if d.WantPage {
-		step = "**Step 2 of 2:** Pick a set and a piece you want. Add up to 3, then send your offer."
+		step = "**Step 2 of 2:** Pick a set and a piece you want, then send your offer."
 	}
-	desc = append(desc, step, "", setProgress(h))
+	head = append(head, step)
+	offer := []string{
+		"**Trading with:** " + target,
+		fmt.Sprintf("**You give (%d/%d)**", len(d.Give), maxTradeItemsSide), wizardItemList(d.Give),
+		fmt.Sprintf("**You want (%d/%d)**", len(d.Want), maxTradeItemsSide), wizardItemList(d.Want),
+	}
 	if len(d.Give) > 0 {
 		after := applyItems(h, names(d.Give), -1)
 		for _, c := range losses(setChanges(h, after)) {
-			desc = append(desc, "", fmt.Sprintf("⚠️ Giving these breaks your %s set (%s).", c.Set.Label(), pluralPts(c.PointDelta())))
+			offer = append(offer, fmt.Sprintf("⚠️ Giving these breaks your %s set (%s).", c.Set.Label(), pluralPts(c.PointDelta())))
 		}
 	}
-	embed := &discordgo.MessageEmbed{
-		Title:       "🔄 New Trade Offer",
-		Color:       festiveColor,
-		Description: strings.Join(desc, "\n"),
-		Fields: []*discordgo.MessageEmbedField{
-			{Name: "Trading with", Value: target},
-			{Name: fmt.Sprintf("You give (%d/%d)", len(d.Give), maxTradeItemsSide), Value: truncateField(wizardItemList(d.Give)), Inline: true},
-			{Name: fmt.Sprintf("You want (%d/%d)", len(d.Want), maxTradeItemsSide), Value: truncateField(wizardItemList(d.Want)), Inline: true},
-		},
-	}
+	color := festiveColor
+	card := discordgo.Container{AccentColor: &color, Components: []discordgo.MessageComponent{
+		discordgo.TextDisplay{Content: strings.Join(head, "\n")},
+		discordgo.TextDisplay{Content: setProgress(h)},
+		discordgo.Separator{},
+		discordgo.TextDisplay{Content: strings.Join(offer, "\n")},
+	}}
 	row := func(c discordgo.MessageComponent) discordgo.MessageComponent {
 		return discordgo.ActionsRow{Components: []discordgo.MessageComponent{c}}
 	}
 
 	if d.WantPage {
-		return embed, []discordgo.MessageComponent{
+		return []discordgo.MessageComponent{
+			card,
 			row(setSelect(wizardWantSetID, "Want: choose a set", sets, d.WantSet, nil)),
 			row(wantSelect(d)),
+			discordgo.TextDisplay{Content: wizardHint},
 			discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 				discordgo.Button{Label: "Back", Style: discordgo.SecondaryButton, CustomID: wizardBackID},
 				discordgo.Button{Label: "Send Offer", Style: discordgo.SuccessButton, CustomID: wizardSendID, Disabled: len(d.Want) == 0},
@@ -442,13 +438,15 @@ func wizardView(d *tradeDraft, h Holdings) (*discordgo.MessageEmbed, []discordgo
 			return fmt.Sprintf("You have %d to give", avail[s])
 		})
 	}
-	return embed, []discordgo.MessageComponent{
+	return []discordgo.MessageComponent{
+		card,
 		row(discordgo.SelectMenu{
 			MenuType: discordgo.UserSelectMenu, CustomID: wizardUserID,
 			Placeholder: "Choose who to trade with", DefaultValues: userDefaults,
 		}),
 		row(giveSetMenu),
 		row(giveSelect(d, h)),
+		discordgo.TextDisplay{Content: wizardHint},
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 			discordgo.Button{Label: "Next: What You Want", Style: discordgo.PrimaryButton, CustomID: wizardNextID,
 				Disabled: d.TargetID == "" || len(d.Give) == 0},

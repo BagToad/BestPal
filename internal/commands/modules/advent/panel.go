@@ -398,9 +398,9 @@ func panelEmbed(sc schedule, ph CalendarPhase, now time.Time) *discordgo.Message
 		desc = "🎄 The Advent Calendar has concluded. Thanks for playing, and happy holidays!"
 	}
 	if ph != PhaseFrozen {
-		desc += "\n\n`/advent` your collection · `/trade` swap pieces · `/advent-leaderboard` standings"
+		desc += "\n\n**My Progress** / **My Inventory** your collection · `/trade` swap pieces · `/advent-leaderboard` standings"
 	} else {
-		desc += "\n\n`/advent` your collection · `/advent-leaderboard` final standings"
+		desc += "\n\n**My Progress** / **My Inventory** your collection · `/advent-leaderboard` final standings"
 	}
 	return &discordgo.MessageEmbed{
 		Title:       "🎄 GamerPals Advent Calendar",

@@ -1053,8 +1053,10 @@ func TestRevealMessageNoPointTotal(t *testing.T) {
 	roll := Roll{Items: []*Item{lookupItem("Ribbon Candy")}}
 
 	msg := revealMessage(res, roll, 3, before, after)
-	assert.Contains(t, msg, "🎉 Completed ❤️ **Holiday Candies** (+1 pt)!")
+	assert.Contains(t, msg, "Ribbon Candy")
+	assert.Contains(t, msg, "\n\n🎉 Completed ❤️ **Holiday Candies**!", "set completions sit apart from the items")
 	assert.NotContains(t, msg, "You now have")
+	assert.NotContains(t, msg, "pt")
 
 	msg = revealMessage(res, roll, 3, after, after)
 	assert.NotContains(t, msg, "Completed")

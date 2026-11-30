@@ -502,8 +502,11 @@ func revealMessage(res database.AdventOpenResult, roll Roll, today int, before, 
 	if roll.BonusDoor {
 		b.WriteString("\n🎁 **Mystery Slot: Free Bonus Door!** Click **Open Door** again for a fresh pack.")
 	}
-	for _, c := range gains(setChanges(before, after)) {
-		fmt.Fprintf(&b, "\n🎉 Completed %s (+%s)!", c.Set.Label(), pluralPts(c.PointDelta()))
+	if done := gains(setChanges(before, after)); len(done) > 0 {
+		b.WriteString("\n")
+		for _, c := range done {
+			fmt.Fprintf(&b, "\n🎉 Completed %s!", c.Set.Label())
+		}
 	}
 
 	var ready []string

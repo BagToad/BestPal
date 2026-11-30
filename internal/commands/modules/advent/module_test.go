@@ -299,7 +299,13 @@ func TestDoorFlow(t *testing.T) {
 	panel := c.sent[1]
 	require.Len(t, panel.Files, 1)
 	assert.Equal(t, "calendar.png", panel.Files[0].Name)
-	assert.Equal(t, openDoorID, panel.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID)
+	row := panel.Components[0].(discordgo.ActionsRow).Components
+	require.Len(t, row, 3)
+	assert.Equal(t, openDoorID, row[0].(discordgo.Button).CustomID)
+	assert.Equal(t, "My Progress", row[1].(discordgo.Button).Label)
+	assert.Equal(t, progressID, row[1].(discordgo.Button).CustomID)
+	assert.Equal(t, "My Inventory", row[2].(discordgo.Button).Label)
+	assert.Equal(t, inventoryID, row[2].(discordgo.Button).CustomID)
 	st, err := db.GetAdventState("guild1")
 	require.NoError(t, err)
 	logID, panelID := st.LogMessageID, st.PanelMessageID
@@ -538,7 +544,10 @@ func TestFreezeRemovesButtonAndExpiresTrades(t *testing.T) {
 	m.now = func() time.Time { return now }
 	require.NoError(t, m.tick())
 	last := c.edits[len(c.edits)-1]
-	assert.Empty(t, *last.Components, "frozen panel has no Open Door button")
+	frozenRow := (*last.Components)[0].(discordgo.ActionsRow).Components
+	require.Len(t, frozenRow, 2, "frozen panel has no Open Door button")
+	assert.Equal(t, progressID, frozenRow[0].(discordgo.Button).CustomID)
+	assert.Equal(t, inventoryID, frozenRow[1].(discordgo.Button).CustomID)
 	trades, err := db.ExpireAdventTrades(now)
 	require.NoError(t, err)
 	assert.Empty(t, trades, "pending trade already expired at freeze")
@@ -898,6 +907,15 @@ func TestAdjustItemAndCollection(t *testing.T) {
 	assert.Contains(t, ie.Fields[2].Value, "💜✨")
 	assert.Equal(t, "🥑 Duds (soulbound)", ie.Fields[3].Name)
 	assert.Equal(t, "1x - Wet Mitten", ie.Fields[3].Value)
+
+	m.HandleComponent(m.session, click(inventoryID, "alice"))
+	btnInv := lastResponse(t, c).Data
+	assert.Equal(t, discordgo.MessageFlagsEphemeral, btnInv.Flags)
+	assert.Equal(t, ie, btnInv.Embeds[0], "My Inventory matches /advent detailed")
+	m.HandleComponent(m.session, click(progressID, "alice"))
+	btnProg := lastResponse(t, c).Data
+	assert.Equal(t, discordgo.MessageFlagsEphemeral, btnProg.Flags)
+	assert.Contains(t, btnProg.Embeds[0].Description, "Rank **#1**", "My Progress matches /advent")
 
 	m.handleLeaderboard(m.session, command("advent-leaderboard", "bob", 0))
 	lb := lastResponse(t, c).Data.Embeds[0]

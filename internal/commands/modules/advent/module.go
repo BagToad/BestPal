@@ -19,6 +19,8 @@ import (
 // them here.
 const (
 	openDoorID      = "advent:open"
+	progressID      = "advent:progress"
+	inventoryID     = "advent:inventory"
 	tradeAcceptPfx  = "advent:trade:accept:"
 	tradeDeclinePfx = "advent:trade:decline:"
 	tradeCancelPfx  = "advent:trade:cancel:"
@@ -329,6 +331,10 @@ func (m *Module) HandleComponent(s *discordgo.Session, i *discordgo.InteractionC
 	switch {
 	case cid == openDoorID:
 		m.handleOpenDoor(s, i)
+	case cid == progressID:
+		m.showCollection(s, i, false)
+	case cid == inventoryID:
+		m.showCollection(s, i, true)
 	case strings.HasPrefix(cid, wizardPfx):
 		m.handleWizard(s, i, cid)
 	case strings.HasPrefix(cid, "advent:trade:"):
@@ -559,17 +565,23 @@ func (m *Module) standings(guildID, collection string) ([]standing, error) {
 }
 
 func (m *Module) handleCollection(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if m.store == nil {
-		m.respondEphemeral(s, i, "❌ Database is unavailable.")
-		return
-	}
-	userID := invokerID(i)
 	detailed := false
 	for _, o := range i.ApplicationCommandData().Options {
 		if o.Name == "detailed" {
 			detailed = o.BoolValue()
 		}
 	}
+	m.showCollection(s, i, detailed)
+}
+
+// showCollection replies privately with /advent (or /advent detailed) output.
+// The panel's My Progress and My Inventory buttons use it too.
+func (m *Module) showCollection(s *discordgo.Session, i *discordgo.InteractionCreate, detailed bool) {
+	if m.store == nil {
+		m.respondEphemeral(s, i, "❌ Database is unavailable.")
+		return
+	}
+	userID := invokerID(i)
 	gc := m.config.ForGuild(i.GuildID)
 	collection := gc.GetAdventCollectionName()
 	h, err := m.store.AdventUserHoldings(i.GuildID, userID, collection)

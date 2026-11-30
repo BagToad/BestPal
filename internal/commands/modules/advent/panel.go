@@ -331,14 +331,15 @@ func (m *Module) postPanel(s *discordgo.Session, st *database.AdventState, oldCh
 		return fmt.Errorf("render calendar: %w", err)
 	}
 	embed := panelEmbed(sc, ph, now)
-	var components []discordgo.MessageComponent
+	var buttons []discordgo.MessageComponent
 	if ph != PhaseFrozen {
-		components = []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-			discordgo.Button{Label: "Open Door", Style: discordgo.PrimaryButton, CustomID: openDoorID, Emoji: &discordgo.ComponentEmoji{Name: "🎁"}},
-		}}}
-	} else {
-		components = []discordgo.MessageComponent{}
+		buttons = append(buttons, discordgo.Button{Label: "Open Door", Style: discordgo.PrimaryButton, CustomID: openDoorID, Emoji: &discordgo.ComponentEmoji{Name: "🎁"}})
 	}
+	buttons = append(buttons,
+		discordgo.Button{Label: "My Progress", Style: discordgo.SecondaryButton, CustomID: progressID, Emoji: &discordgo.ComponentEmoji{Name: "📊"}},
+		discordgo.Button{Label: "My Inventory", Style: discordgo.SecondaryButton, CustomID: inventoryID, Emoji: &discordgo.ComponentEmoji{Name: "🎒"}},
+	)
+	components := []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}}
 	file := func() *discordgo.File {
 		return &discordgo.File{Name: "calendar.png", ContentType: "image/png", Reader: bytes.NewReader(png)}
 	}

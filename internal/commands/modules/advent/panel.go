@@ -381,7 +381,7 @@ func (m *Module) postPanel(s *discordgo.Session, st *database.AdventState, oldCh
 }
 
 // panelButtonsHelp explains the panel's own buttons.
-const panelButtonsHelp = "**Buttons:** 📊 My Progress shows your sets · 🎒 My Inventory shows every item you have"
+const panelButtonsHelp = "**Buttons:** \"📊 My Progress\" your sets · \"🎒 My Inventory\" all your items"
 
 func panelEmbed(sc schedule, ph CalendarPhase, now time.Time) *discordgo.MessageEmbed {
 	var desc string

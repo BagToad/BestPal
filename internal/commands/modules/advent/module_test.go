@@ -761,7 +761,7 @@ func TestTradeAcceptAndConfirm(t *testing.T) {
 	assert.Contains(t, r.Data.Content, "Trade complete")
 	cardEdit := c.edits[len(c.edits)-1]
 	assert.Equal(t, "✅ Trade Accepted", (*cardEdit.Embeds)[0].Title)
-	assert.NotContains(t, (*cardEdit.Embeds)[0].Description, "broke", "public card must not reveal set breaks")
+	assert.Empty(t, (*cardEdit.Embeds)[0].Description, "public card must not reveal set state")
 	assert.Empty(t, *cardEdit.Components)
 
 	tr, _, err := db.GetAdventTrade(1)
@@ -1061,12 +1061,4 @@ func TestRevealMessageNoPointTotal(t *testing.T) {
 	msg = revealMessage(res, roll, 3, after, after)
 	assert.NotContains(t, msg, "Completed")
 	assert.NotContains(t, msg, "pt")
-}
-
-func TestTradeNotesNoPoints(t *testing.T) {
-	partial := Holdings{itemKey("Candy Cane"): 1, itemKey("Chocolate Orange"): 1, itemKey("Peppermint Bark"): 1}
-	full := Holdings{itemKey("Candy Cane"): 1, itemKey("Chocolate Orange"): 1, itemKey("Peppermint Bark"): 1, itemKey("Ribbon Candy"): 1}
-
-	assert.Equal(t, []string{"🎉 <@u> completed ❤️ **Holiday Candies**!"}, tradeNotes("u", partial, full))
-	assert.Empty(t, tradeNotes("u", full, partial), "breaks are not announced on the public card")
 }

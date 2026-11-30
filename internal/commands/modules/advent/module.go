@@ -432,14 +432,13 @@ func (m *Module) openDoor(guildID, userID string, gc *config.GuildConfig, sc sch
 	res, err := m.store.OpenAdventDoor(database.AdventOpenRequest{
 		GuildID: guildID, UserID: userID, Collection: gc.GetAdventCollectionName(),
 		Days: days, AllowBonus: true, LogDay: sc.logDay(now), Now: now,
-		Roll: func(door database.AdventDoor, before database.AdventHoldings) (database.AdventPack, error) {
+		Roll: func(door database.AdventDoor, _ database.AdventHoldings) (database.AdventPack, error) {
 			roll = rollPack(perDoor, m.randFloat, m.randN)
 			pack := database.AdventPack{BonusDoor: roll.BonusDoor}
 			for _, it := range roll.Items {
 				pack.Items = append(pack.Items, it.Name)
 			}
-			after := applyItems(before, pack.Items, 1)
-			pack.LogText = logLine(now, userID, door, today, roll, gains(setChanges(before, after)))
+			pack.LogText = logLine(now, userID, door, today, roll)
 			return pack, nil
 		},
 	})
@@ -466,8 +465,9 @@ func doorLabel(door database.AdventDoor, today int) string {
 	return label
 }
 
-// logLine is a door's public activity log line.
-func logLine(now time.Time, userID string, door database.AdventDoor, today int, roll Roll, completed []SetChange) string {
+// logLine is a door's public activity log line. It never mentions set
+// completions, which stay private.
+func logLine(now time.Time, userID string, door database.AdventDoor, today int, roll Roll) string {
 	var colors []string
 	var duds []string
 	for _, it := range roll.Items {
@@ -481,11 +481,7 @@ func logLine(now time.Time, userID string, door database.AdventDoor, today int, 
 	if roll.BonusDoor {
 		parts = append(parts, "🎁 **Bonus Door!**")
 	}
-	line := fmt.Sprintf("• <t:%d:t> <@%s> opened %s: %s", now.Unix(), userID, doorLabel(door, today), strings.Join(parts, " · "))
-	for _, c := range completed {
-		line += fmt.Sprintf(" 🎉 Completed %s!", c.Set.Label())
-	}
-	return line
+	return fmt.Sprintf("• <t:%d:t> <@%s> opened %s: %s", now.Unix(), userID, doorLabel(door, today), strings.Join(parts, " · "))
 }
 
 // revealMessage is the clicker's private pack breakdown.

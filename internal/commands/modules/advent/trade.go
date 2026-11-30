@@ -233,7 +233,7 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 			m.respondAlreadyResolved(s, i, true, t.Status)
 			return
 		}
-		m.respondTradeResolved(s, i, t, true, nil, "")
+		m.respondTradeResolved(s, i, t, true, "")
 		return
 	}
 
@@ -284,14 +284,9 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 		m.respondAlreadyResolved(s, i, fromCard, res.Trade.Status)
 		return
 	}
-	var notes []string
 	reply := ""
 	switch res.Status {
 	case database.AdventAcceptDone:
-		give, want := expandLines(t.Give), expandLines(t.Want)
-		pAfter, tAfter := tradeSides(res.ProposerBefore, res.TargetBefore, give, want)
-		notes = append(notes, tradeNotes(t.ProposerID, res.ProposerBefore, pAfter)...)
-		notes = append(notes, tradeNotes(t.TargetID, res.TargetBefore, tAfter)...)
 		m.markDirty()
 		reply = "✅ Trade complete!"
 	case database.AdventAcceptExpired:
@@ -303,7 +298,7 @@ func (m *Module) handleTradeButton(s *discordgo.Session, i *discordgo.Interactio
 	if fromCard {
 		reply = ""
 	}
-	m.respondTradeResolved(s, i, t, fromCard, notes, reply)
+	m.respondTradeResolved(s, i, t, fromCard, reply)
 }
 
 // acceptLosses lists the target's sets the trade would break, given their
@@ -329,23 +324,12 @@ func (m *Module) respondAlreadyResolved(s *discordgo.Session, i *discordgo.Inter
 	}
 }
 
-// tradeNotes lists set completions a trade caused for one player. Breaks
-// stay private since the trade card is public.
-func tradeNotes(userID string, before, after Holdings) []string {
-	var out []string
-	for _, c := range setChanges(before, after) {
-		if c.Delta > 0 {
-			out = append(out, fmt.Sprintf("🎉 <@%s> completed %s!", userID, c.Set.Label()))
-		}
-	}
-	return out
-}
-
 // respondTradeResolved shows a resolved trade. From the card itself the card
 // is updated in place (plus an optional private note); from the ephemeral
-// confirm step, the card is edited and the ephemeral prompt replaced.
-func (m *Module) respondTradeResolved(s *discordgo.Session, i *discordgo.InteractionCreate, t database.AdventTrade, fromCard bool, notes []string, reply string) {
-	embed := tradeEmbed(t, nil, notes)
+// confirm step, the card is edited and the ephemeral prompt replaced. The
+// card is public, so it never mentions set completions or breaks.
+func (m *Module) respondTradeResolved(s *discordgo.Session, i *discordgo.InteractionCreate, t database.AdventTrade, fromCard bool, reply string) {
+	embed := tradeEmbed(t, nil, nil)
 	if fromCard && reply == "" {
 		if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseUpdateMessage,

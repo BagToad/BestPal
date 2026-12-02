@@ -35,13 +35,15 @@ const (
 	wizTeamAddID    = wizardPfx + "teamadd"
 	wizTeamRemoveID = wizardPfx + "teamrem"
 	wizTeamLaunchID = wizardPfx + "teamlaunch"
+	wizTeamNameID   = wizardPfx + "teamname"
 	wizTeamEndID    = wizardPfx + "teamend"
 
 	// Modal custom IDs.
-	wizModalQID       = wizardPfx + "mq"
-	wizModalOpts1ID   = wizardPfx + "mopts1"
-	wizModalOpts2ID   = wizardPfx + "mopts2"
-	wizModalTeamAddID = wizardPfx + "mteamadd"
+	wizModalQID        = wizardPfx + "mq"
+	wizModalOpts1ID    = wizardPfx + "mopts1"
+	wizModalOpts2ID    = wizardPfx + "mopts2"
+	wizModalTeamAddID  = wizardPfx + "mteamadd"
+	wizModalTeamNameID = wizardPfx + "mteamname"
 
 	draftTTL = 45 * time.Minute
 )
@@ -82,6 +84,7 @@ type triviaDraft struct {
 	DurationKey string // "1m", "5m", "15m", "30m", "1h", "6h", "24h", "never"
 	TeamMode    bool
 	ActiveGame  *database.TriviaGame
+	GameName    string
 	PendingTeam []teamDraft
 	Notice      string
 	touched     time.Time
@@ -296,7 +299,7 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 		}
 		if d.ActiveGame != nil {
 			teams, _ := m.db.GetTriviaTeams(d.ActiveGame.ID)
-			desc.WriteString("You already have an active **Team Trivia Game** in this channel!\n\n")
+			desc.WriteString(fmt.Sprintf("You already have an active **Team Trivia Game** (**%s**) in this channel!\n\n", displayGameName(d.ActiveGame)))
 			for _, t := range teams {
 				prefix := ""
 				if t.Emoji != "" {
@@ -306,7 +309,13 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 			}
 			desc.WriteString("\nClick **Back to Round Setup** to post rounds into your game, or **End Team Game** (or `/trivia-end`) to post final standings and clear teams.")
 		} else {
-			desc.WriteString("Configure teams for your own multi-round **Team Trivia Game** in this channel (bound to you so multiple hosts can run games at once). When you end the game, final standings are posted and teams are cleared.\n\n**Teams:**\n")
+			gName := strings.TrimSpace(d.GameName)
+			if gName == "" {
+				gName = "_(will ask when you open the lobby)_"
+			} else {
+				gName = "**" + gName + "**"
+			}
+			desc.WriteString(fmt.Sprintf("Configure teams for your own multi-round **Team Trivia Game** in this channel (bound to you so multiple hosts can run games at once). When you end the game, final standings are posted and teams are cleared.\n\n**Game Name:** %s\n\n**Teams:**\n", gName))
 			if len(d.PendingTeam) == 0 {
 				desc.WriteString("_(no teams yet — add at least 2)_\n")
 			}
@@ -341,7 +350,7 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 		modeText := "Individual"
 		if d.TeamMode {
 			if d.ActiveGame != nil {
-				modeText = fmt.Sprintf("Team Game (Active #%d)", d.ActiveGame.ID)
+				modeText = fmt.Sprintf("Team Game (%s)", displayGameName(d.ActiveGame))
 			} else {
 				modeText = "Team Game (not launched yet)"
 			}
@@ -479,6 +488,12 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 		}
 		rows = append(rows, discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
+				discordgo.Button{
+					Label:    "Game Name",
+					Style:    discordgo.SecondaryButton,
+					CustomID: d.id(wizTeamNameID),
+					Emoji:    &discordgo.ComponentEmoji{Name: "🏷️"},
+				},
 				discordgo.Button{
 					Label:    "Add Team",
 					Style:    discordgo.SecondaryButton,
@@ -931,35 +946,21 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		m.updateWizardMessage(s, i, d)
 		return
 
+	case wizTeamNameID:
+		m.openGameNameModal(s, i, d, false)
+		return
+
 	case wizTeamLaunchID:
 		if len(d.PendingTeam) < 2 {
 			d.Notice = "⚠️ Add at least 2 teams before opening the lobby."
 			m.updateWizardMessage(s, i, d)
 			return
 		}
-		var dbTeams []database.TriviaTeam
-		for _, t := range d.PendingTeam {
-			dbTeams = append(dbTeams, database.TriviaTeam{Name: t.Name, Emoji: t.Emoji})
-		}
-		game, createdTeams, err := m.db.CreateTriviaGame(d.GuildID, d.ChannelID, d.CreatorID, dbTeams)
-		if err != nil {
-			d.Notice = fmt.Sprintf("❌ Failed to start team game: %v", err)
-			m.updateWizardMessage(s, i, d)
+		if strings.TrimSpace(d.GameName) == "" {
+			m.openGameNameModal(s, i, d, true)
 			return
 		}
-		msg, err := s.ChannelMessageSendComplex(d.ChannelID, &discordgo.MessageSend{
-			Embeds:     []*discordgo.MessageEmbed{renderTeamLobbyEmbed(game, createdTeams)},
-			Components: renderTeamLobbyComponents(game, createdTeams),
-		})
-		if err == nil && msg != nil {
-			_ = m.db.SetTriviaGameLobbyMessageID(game.ID, msg.ID)
-			game.LobbyMessageID = msg.ID
-		}
-		d.ActiveGame = game
-		d.TeamMode = true
-		d.Page = pageMain
-		d.Notice = "✅ Team Game lobby posted! Now configure and post your first round."
-		m.updateWizardMessage(s, i, d)
+		m.launchTeamLobby(s, i, d)
 		return
 
 	case wizPostID:
@@ -1106,9 +1107,84 @@ func (m *Module) handleWizardModalSubmit(s *discordgo.Session, i *discordgo.Inte
 		}
 		m.updateWizardMessage(s, i, d)
 
+	case wizModalTeamNameID:
+		d.GameName = strings.TrimSpace(modalField(i, "game_name"))
+		m.updateWizardMessage(s, i, d)
+
+	case wizModalTeamNameID + ":launch":
+		d.GameName = strings.TrimSpace(modalField(i, "game_name"))
+		m.launchTeamLobby(s, i, d)
+
 	default:
 		m.respondEphemeral(s, i, "❌ Unknown trivia form.")
 	}
+}
+
+func (m *Module) openGameNameModal(s *discordgo.Session, i *discordgo.InteractionCreate, d *triviaDraft, launchAfter bool) {
+	title := "Name Your Trivia Game"
+	if launchAfter {
+		title = "Name & Open Team Lobby"
+	}
+	comps := []discordgo.MessageComponent{
+		discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.TextInput{
+					CustomID:    "game_name",
+					Label:       "Trivia Game Name",
+					Style:       discordgo.TextInputShort,
+					Placeholder: "e.g. Friday Movie Trivia",
+					Value:       d.GameName,
+					Required:    boolPtr(true),
+					MaxLength:   60,
+				},
+			},
+		},
+	}
+	customID := d.id(wizModalTeamNameID)
+	if launchAfter {
+		customID = wizModalTeamNameID + ":launch:" + d.token
+	}
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseModal,
+		Data: &discordgo.InteractionResponseData{
+			CustomID:   customID,
+			Title:      title,
+			Components: comps,
+		},
+	})
+}
+
+func (m *Module) launchTeamLobby(s *discordgo.Session, i *discordgo.InteractionCreate, d *triviaDraft) {
+	var dbTeams []database.TriviaTeam
+	for _, t := range d.PendingTeam {
+		dbTeams = append(dbTeams, database.TriviaTeam{Name: t.Name, Emoji: t.Emoji})
+	}
+	gameName := strings.TrimSpace(d.GameName)
+	game, createdTeams, err := m.db.CreateTriviaGame(d.GuildID, d.ChannelID, d.CreatorID, gameName, dbTeams)
+	if err != nil {
+		d.Notice = fmt.Sprintf("❌ Failed to start team game: %v", err)
+		m.updateWizardMessage(s, i, d)
+		return
+	}
+	msg, err := s.ChannelMessageSendComplex(d.ChannelID, &discordgo.MessageSend{
+		Embeds:     []*discordgo.MessageEmbed{renderTeamLobbyEmbed(game, createdTeams)},
+		Components: renderTeamLobbyComponents(game, createdTeams),
+	})
+	if err != nil {
+		_, _ = m.db.EndTriviaGame(game.ID, m.now())
+		d.Notice = fmt.Sprintf("❌ Failed to post team lobby: %v", err)
+		m.updateWizardMessage(s, i, d)
+		return
+	}
+	if msg != nil {
+		_ = m.db.SetTriviaGameLobbyMessageID(game.ID, msg.ID)
+		game.LobbyMessageID = msg.ID
+	}
+	d.ActiveGame = game
+	d.TeamMode = true
+	d.Page = pageMain
+	d.Notice = fmt.Sprintf("✅ **%s** lobby posted! Now configure and post your first round.", displayGameName(game))
+	m.updateWizardMessage(s, i, d)
 }
 
 func boolPtr(v bool) *bool { return &v }

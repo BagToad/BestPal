@@ -129,9 +129,15 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 	cmds["trivia-end"] = &types.Command{
 		ApplicationCommand: &discordgo.ApplicationCommand{
 			Name:        "trivia-end",
-			Description: "End your active team trivia game in this channel and clear teams",
+			Description: "End an active team trivia game in this channel and clear teams",
 			Contexts:    &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
 			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "game",
+					Description: "Name of the team trivia game to end (optional)",
+					Required:    false,
+				},
 				{
 					Type:        discordgo.ApplicationCommandOptionUser,
 					Name:        "host",
@@ -194,6 +200,8 @@ func (m *Module) HandleComponent(s *discordgo.Session, i *discordgo.InteractionC
 		m.handleJoinTeamButton(s, i)
 	case strings.HasPrefix(cid, "trivia:game:end:"):
 		m.handleEndGameButton(s, i)
+	case cid == "trivia:game:endpick":
+		m.handleEndGamePick(s, i)
 	default:
 		m.respondEphemeral(s, i, "❌ Unknown trivia interaction.")
 	}

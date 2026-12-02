@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS trivia_games (
 	guild_id         TEXT NOT NULL,
 	channel_id       TEXT NOT NULL,
 	creator_id       TEXT NOT NULL,
+	name             TEXT NOT NULL DEFAULT '',
 	lobby_message_id TEXT NOT NULL DEFAULT '',
 	status           TEXT NOT NULL DEFAULT 'active',
 	created_at       INTEGER NOT NULL,
@@ -117,10 +118,43 @@ type TriviaGame struct {
 	GuildID        string
 	ChannelID      string
 	CreatorID      string
+	Name           string
 	LobbyMessageID string
 	Status         string
 	CreatedAt      time.Time
 	EndedAt        *time.Time
+}
+
+// migrateTrivia applies additive schema migrations for existing trivia tables.
+func (db *DB) migrateTrivia() error {
+	rows, err := db.conn.Query(`PRAGMA table_info(trivia_games)`)
+	if err != nil {
+		return fmt.Errorf("check trivia_games schema: %w", err)
+	}
+	hasName := false
+	for rows.Next() {
+		var cid int
+		var colName, ctype string
+		var notnull int
+		var dfltValue *string
+		var pk int
+		if err := rows.Scan(&cid, &colName, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan trivia_games table_info: %w", err)
+		}
+		if colName == "name" {
+			hasName = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !hasName {
+		if _, err := db.conn.Exec(`ALTER TABLE trivia_games ADD COLUMN name TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add name column to trivia_games: %w", err)
+		}
+	}
+	return nil
 }
 
 // TriviaTeam represents one team inside a TriviaGame.
@@ -579,7 +613,7 @@ func (db *DB) ListExpiredTriviaRoundIDs(now time.Time) ([]int64, error) {
 }
 
 // CreateTriviaGame starts a new active team trivia game in a channel with initial teams.
-func (db *DB) CreateTriviaGame(guildID, channelID, creatorID string, teams []TriviaTeam) (*TriviaGame, []TriviaTeam, error) {
+func (db *DB) CreateTriviaGame(guildID, channelID, creatorID, name string, teams []TriviaTeam) (*TriviaGame, []TriviaTeam, error) {
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin create trivia game tx: %w", err)
@@ -588,9 +622,9 @@ func (db *DB) CreateTriviaGame(guildID, channelID, creatorID string, teams []Tri
 
 	now := time.Now().UTC()
 	res, err := tx.Exec(`
-		INSERT INTO trivia_games (guild_id, channel_id, creator_id, status, created_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, guildID, channelID, creatorID, TriviaGameStatusActive, now.Unix())
+		INSERT INTO trivia_games (guild_id, channel_id, creator_id, name, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, guildID, channelID, creatorID, name, TriviaGameStatusActive, now.Unix())
 	if err != nil {
 		return nil, nil, fmt.Errorf("insert trivia game: %w", err)
 	}
@@ -627,6 +661,7 @@ func (db *DB) CreateTriviaGame(guildID, channelID, creatorID string, teams []Tri
 		GuildID:   guildID,
 		ChannelID: channelID,
 		CreatorID: creatorID,
+		Name:      name,
 		Status:    TriviaGameStatusActive,
 		CreatedAt: now,
 	}, outTeams, nil
@@ -644,12 +679,12 @@ func (db *DB) GetActiveTriviaGameByCreator(channelID, creatorID string) (*Trivia
 	var createdAt int64
 	var endedAt sql.NullInt64
 	err := db.conn.QueryRow(`
-		SELECT id, guild_id, channel_id, creator_id, lobby_message_id, status, created_at, ended_at
+		SELECT id, guild_id, channel_id, creator_id, name, lobby_message_id, status, created_at, ended_at
 		FROM trivia_games
 		WHERE channel_id = ? AND creator_id = ? AND status = ?
 		ORDER BY id DESC
 		LIMIT 1
-	`, channelID, creatorID, TriviaGameStatusActive).Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.LobbyMessageID, &g.Status, &createdAt, &endedAt)
+	`, channelID, creatorID, TriviaGameStatusActive).Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.Name, &g.LobbyMessageID, &g.Status, &createdAt, &endedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -664,16 +699,47 @@ func (db *DB) GetActiveTriviaGameByCreator(channelID, creatorID string) (*Trivia
 	return &g, nil
 }
 
+// ListActiveTriviaGamesByChannel returns all active team games in a channel, newest first.
+func (db *DB) ListActiveTriviaGamesByChannel(channelID string) ([]TriviaGame, error) {
+	rows, err := db.conn.Query(`
+		SELECT id, guild_id, channel_id, creator_id, name, lobby_message_id, status, created_at, ended_at
+		FROM trivia_games
+		WHERE channel_id = ? AND status = ?
+		ORDER BY id DESC
+	`, channelID, TriviaGameStatusActive)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var games []TriviaGame
+	for rows.Next() {
+		var g TriviaGame
+		var createdAt int64
+		var endedAt sql.NullInt64
+		if err := rows.Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.Name, &g.LobbyMessageID, &g.Status, &createdAt, &endedAt); err != nil {
+			return nil, err
+		}
+		g.CreatedAt = time.Unix(createdAt, 0).UTC()
+		if endedAt.Valid {
+			t := time.Unix(endedAt.Int64, 0).UTC()
+			g.EndedAt = &t
+		}
+		games = append(games, g)
+	}
+	return games, rows.Err()
+}
+
 // GetTriviaGame loads a trivia game by ID.
 func (db *DB) GetTriviaGame(gameID int64) (*TriviaGame, error) {
 	var g TriviaGame
 	var createdAt int64
 	var endedAt sql.NullInt64
 	err := db.conn.QueryRow(`
-		SELECT id, guild_id, channel_id, creator_id, lobby_message_id, status, created_at, ended_at
+		SELECT id, guild_id, channel_id, creator_id, name, lobby_message_id, status, created_at, ended_at
 		FROM trivia_games
 		WHERE id = ?
-	`, gameID).Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.LobbyMessageID, &g.Status, &createdAt, &endedAt)
+	`, gameID).Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.Name, &g.LobbyMessageID, &g.Status, &createdAt, &endedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTriviaGameNotFound
 	}

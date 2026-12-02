@@ -138,7 +138,7 @@ func TestTriviaTeamGameScoringAndCleanup(t *testing.T) {
 	}
 	defer db.Close()
 
-	game, teams, err := db.CreateTriviaGame("g1", "c1", "host-1", []TriviaTeam{
+	game, teams, err := db.CreateTriviaGame("g1", "c1", "host-1", "Movie Night", []TriviaTeam{
 		{Name: "Red Team", Emoji: "🔴"},
 		{Name: "Blue Team", Emoji: "🔵"},
 	})
@@ -187,7 +187,7 @@ func TestTriviaTeamGameScoringAndCleanup(t *testing.T) {
 	}
 
 	// A second host can run their own team game in the same channel simultaneously.
-	game2, _, err := db.CreateTriviaGame("g1", "c1", "host-2", []TriviaTeam{
+	game2, _, err := db.CreateTriviaGame("g1", "c1", "host-2", "Gaming Trivia", []TriviaTeam{
 		{Name: "Green Team", Emoji: "🟢"},
 		{Name: "Yellow Team", Emoji: "🟡"},
 	})
@@ -195,12 +195,16 @@ func TestTriviaTeamGameScoringAndCleanup(t *testing.T) {
 		t.Fatalf("CreateTriviaGame host-2: %v", err)
 	}
 	got1, err := db.GetActiveTriviaGameByCreator("c1", "host-1")
-	if err != nil || got1 == nil || got1.ID != game.ID {
-		t.Fatalf("expected host-1 active game %d, got %+v (err=%v)", game.ID, got1, err)
+	if err != nil || got1 == nil || got1.ID != game.ID || got1.Name != "Movie Night" {
+		t.Fatalf("expected host-1 active game %d (Movie Night), got %+v (err=%v)", game.ID, got1, err)
 	}
 	got2, err := db.GetActiveTriviaGameByCreator("c1", "host-2")
-	if err != nil || got2 == nil || got2.ID != game2.ID {
-		t.Fatalf("expected host-2 active game %d, got %+v (err=%v)", game2.ID, got2, err)
+	if err != nil || got2 == nil || got2.ID != game2.ID || got2.Name != "Gaming Trivia" {
+		t.Fatalf("expected host-2 active game %d (Gaming Trivia), got %+v (err=%v)", game2.ID, got2, err)
+	}
+	allActive, err := db.ListActiveTriviaGamesByChannel("c1")
+	if err != nil || len(allActive) != 2 {
+		t.Fatalf("expected 2 active games in channel, got %d (err=%v)", len(allActive), err)
 	}
 
 	finalTeams, err := db.EndTriviaGame(game.ID, time.Now().UTC())

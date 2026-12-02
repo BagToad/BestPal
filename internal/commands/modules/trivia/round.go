@@ -673,7 +673,11 @@ func (m *Module) buildRevealAnnouncement(res *database.TriviaRoundResults) strin
 				}
 				return teams[i].ID < teams[j].ID
 			})
-			sb.WriteString("\n\n**🏆 Team Standings:**\n")
+			standingsHeader := "**🏆 Team Standings:**"
+			if g, gErr := m.db.GetTriviaGame(*res.Round.GameID); gErr == nil && g != nil && strings.TrimSpace(g.Name) != "" {
+				standingsHeader = fmt.Sprintf("**🏆 Team Standings (%s):**", g.Name)
+			}
+			sb.WriteString("\n\n" + standingsHeader + "\n")
 			for idx, t := range teams {
 				prefix := ""
 				if t.Emoji != "" {
@@ -692,6 +696,16 @@ func (m *Module) buildRevealAnnouncement(res *database.TriviaRoundResults) strin
 
 // --- Team Lobby UI & Handlers ---
 
+func displayGameName(g *database.TriviaGame) string {
+	if g != nil && strings.TrimSpace(g.Name) != "" {
+		return strings.TrimSpace(g.Name)
+	}
+	if g != nil {
+		return fmt.Sprintf("Game #%d", g.ID)
+	}
+	return "Trivia Game"
+}
+
 func renderTeamLobbyEmbed(game *database.TriviaGame, teams []database.TriviaTeam) *discordgo.MessageEmbed {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("**Host:** <@%s>\nClick a team button below to join! Every correct answer in <@%s>'s trivia rounds earns **+1 point** for your team.\n\n", game.CreatorID, game.CreatorID))
@@ -706,8 +720,12 @@ func renderTeamLobbyEmbed(game *database.TriviaGame, teams []database.TriviaTeam
 		}
 		sb.WriteString(fmt.Sprintf("%s**%s** (%d pts): %s\n", prefix, t.Name, t.Score, members))
 	}
+	title := "👥 Team Trivia Game Lobby"
+	if strings.TrimSpace(game.Name) != "" {
+		title = truncate("👥 Team Trivia: "+strings.TrimSpace(game.Name), 256)
+	}
 	return &discordgo.MessageEmbed{
-		Title:       "👥 Team Trivia Game Lobby",
+		Title:       title,
 		Description: truncate(sb.String(), 4096),
 		Color:       utils.Colors.Fancy(),
 		Footer: &discordgo.MessageEmbedFooter{
@@ -830,8 +848,12 @@ func buildEndedTeamGameEmbed(game *database.TriviaGame, finalTeams []database.Tr
 		sb.WriteString(fmt.Sprintf("%s %s**%s** — **%d** pts (%d players)\n", medal, prefix, t.Name, t.Score, len(t.MemberIDs)))
 	}
 
+	title := "🏆 Team Trivia Game Ended!"
+	if strings.TrimSpace(game.Name) != "" {
+		title = truncate("🏆 Team Trivia Ended: "+strings.TrimSpace(game.Name), 256)
+	}
 	return &discordgo.MessageEmbed{
-		Title:       "🏆 Team Trivia Game Ended!",
+		Title:       title,
 		Description: sb.String(),
 		Color:       utils.Colors.Ok(),
 	}
@@ -869,35 +891,96 @@ func (m *Module) handleTriviaEndCommand(s *discordgo.Session, i *discordgo.Inter
 		return
 	}
 
-	targetHostID := callerID
+	var gameNameFilter string
+	var targetHostID string
 	for _, opt := range i.ApplicationCommandData().Options {
-		if opt.Name == "host" {
+		switch opt.Name {
+		case "game":
+			gameNameFilter = strings.TrimSpace(opt.StringValue())
+		case "host":
 			if u := opt.UserValue(s); u != nil {
 				targetHostID = u.ID
 			}
 		}
 	}
 
-	if targetHostID != callerID && !m.canManageTrivia(i, targetHostID) {
+	if targetHostID != "" && targetHostID != callerID && !m.canManageTrivia(i, targetHostID) {
 		m.respondEphemeral(s, i, "❌ Only moderators can end someone else's team trivia game.")
 		return
 	}
 
-	game, err := m.db.GetActiveTriviaGameByCreator(i.ChannelID, targetHostID)
+	// Collect active games this caller is permitted to end in this channel.
+	allGames, err := m.db.ListActiveTriviaGamesByChannel(i.ChannelID)
 	if err != nil {
-		m.respondEphemeral(s, i, "❌ Failed to look up active team trivia game.")
-		return
-	}
-	if game == nil {
-		if targetHostID == callerID {
-			m.respondEphemeral(s, i, "You don't have an active team trivia game in this channel.")
-		} else {
-			m.respondEphemeral(s, i, fmt.Sprintf("<@%s> doesn't have an active team trivia game in this channel.", targetHostID))
-		}
+		m.respondEphemeral(s, i, "❌ Failed to look up active team trivia games.")
 		return
 	}
 
-	if _, err := m.endTeamGameAndAnnounce(s, game); err != nil {
+	var candidates []database.TriviaGame
+	for _, g := range allGames {
+		if targetHostID != "" && g.CreatorID != targetHostID {
+			continue
+		}
+		if !m.canManageTrivia(i, g.CreatorID) {
+			continue
+		}
+		if gameNameFilter != "" && !strings.EqualFold(strings.TrimSpace(g.Name), gameNameFilter) && !strings.EqualFold(displayGameName(&g), gameNameFilter) {
+			continue
+		}
+		candidates = append(candidates, g)
+	}
+
+	if len(candidates) == 0 {
+		if gameNameFilter != "" {
+			m.respondEphemeral(s, i, fmt.Sprintf("❌ No active team trivia game named **%s** found that you can end in this channel.", gameNameFilter))
+			return
+		}
+		if targetHostID != "" && targetHostID != callerID {
+			m.respondEphemeral(s, i, fmt.Sprintf("<@%s> doesn't have an active team trivia game in this channel.", targetHostID))
+			return
+		}
+		m.respondEphemeral(s, i, "You don't have an active team trivia game in this channel.")
+		return
+	}
+
+	// If multiple active games match (e.g. a moderator ending in a channel with several games),
+	// let them pick which game by name.
+	if len(candidates) > 1 {
+		opts := make([]discordgo.SelectMenuOption, 0, min(len(candidates), 25))
+		for _, g := range candidates {
+			if len(opts) >= 25 {
+				break
+			}
+			opts = append(opts, discordgo.SelectMenuOption{
+				Label:       truncate(displayGameName(&g), 100),
+				Value:       strconv.FormatInt(g.ID, 10),
+				Description: fmt.Sprintf("Game #%d", g.ID),
+			})
+		}
+		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "Multiple team trivia games are active in this channel — pick which one to end:",
+				Components: []discordgo.MessageComponent{
+					discordgo.ActionsRow{
+						Components: []discordgo.MessageComponent{
+							discordgo.SelectMenu{
+								MenuType:    discordgo.StringSelectMenu,
+								CustomID:    "trivia:game:endpick",
+								Placeholder: "Choose a trivia game to end...",
+								Options:     opts,
+							},
+						},
+					},
+				},
+				Flags: discordgo.MessageFlagsEphemeral,
+			},
+		})
+		return
+	}
+
+	game := candidates[0]
+	if _, err := m.endTeamGameAndAnnounce(s, &game); err != nil {
 		if errors.Is(err, database.ErrTriviaGameEnded) {
 			m.respondEphemeral(s, i, "That team trivia game has already ended.")
 			return
@@ -905,7 +988,50 @@ func (m *Module) handleTriviaEndCommand(s *discordgo.Session, i *discordgo.Inter
 		m.respondEphemeral(s, i, "❌ Failed to end team trivia game.")
 		return
 	}
-	m.respondEphemeral(s, i, "🏁 Team trivia game ended and teams cleared!")
+	m.respondEphemeral(s, i, fmt.Sprintf("🏁 Ended **%s** and cleared teams!", displayGameName(&game)))
+}
+
+func (m *Module) handleEndGamePick(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	vals := i.MessageComponentData().Values
+	if len(vals) == 0 {
+		m.respondEphemeral(s, i, "❌ No game selected.")
+		return
+	}
+	gameID, err := strconv.ParseInt(vals[0], 10, 64)
+	if err != nil {
+		m.respondEphemeral(s, i, "❌ Invalid game selection.")
+		return
+	}
+	game, err := m.db.GetTriviaGame(gameID)
+	if err != nil {
+		m.respondEphemeral(s, i, "❌ Could not find that trivia game.")
+		return
+	}
+	if !m.canManageTrivia(i, game.CreatorID) {
+		m.respondEphemeral(s, i, "❌ Only the host who started this team game or a moderator can end it.")
+		return
+	}
+	if _, err := m.endTeamGameAndAnnounce(s, game); err != nil {
+		if errors.Is(err, database.ErrTriviaGameEnded) {
+			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseUpdateMessage,
+				Data: &discordgo.InteractionResponseData{
+					Content:    "That team trivia game has already ended.",
+					Components: []discordgo.MessageComponent{},
+				},
+			})
+			return
+		}
+		m.respondEphemeral(s, i, "❌ Failed to end team trivia game.")
+		return
+	}
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{
+			Content:    fmt.Sprintf("🏁 Ended **%s** and cleared teams!", displayGameName(game)),
+			Components: []discordgo.MessageComponent{},
+		},
+	})
 }
 
 func (m *Module) handleEndGameButton(s *discordgo.Session, i *discordgo.InteractionCreate) {

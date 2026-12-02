@@ -59,7 +59,7 @@ func helpCommandsEmbed() *discordgo.MessageEmbed {
 			},
 			{
 				Name:   "/trivia",
-				Value:  "Start an interactive trivia round (individual or team game)\n• Locked-in hidden votes until the timer expires or the host/mod clicks End Round\n• Supports custom emojis/pics per option, multi-select, and optional team scoring",
+				Value:  "Start an interactive trivia round (individual or team game)\n• Locked-in hidden votes until the timer expires or the host/mod clicks End Round\n• Supports custom emojis/pics per option, multi-select, and per-host team games\n• Use `/trivia-end` to finish your active team game and clear teams",
 				Inline: false,
 			},
 			{

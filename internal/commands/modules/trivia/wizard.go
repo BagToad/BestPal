@@ -35,6 +35,7 @@ const (
 	wizTeamAddID    = wizardPfx + "teamadd"
 	wizTeamRemoveID = wizardPfx + "teamrem"
 	wizTeamLaunchID = wizardPfx + "teamlaunch"
+	wizTeamEndID    = wizardPfx + "teamend"
 
 	// Modal custom IDs.
 	wizModalQID       = wizardPfx + "mq"
@@ -247,7 +248,7 @@ func (m *Module) handleTriviaCommand(s *discordgo.Session, i *discordgo.Interact
 		}
 	}
 
-	if activeGame, err := m.db.GetActiveTriviaGameByChannel(i.ChannelID); err == nil && activeGame != nil {
+	if activeGame, err := m.db.GetActiveTriviaGameByCreator(i.ChannelID, userID); err == nil && activeGame != nil {
 		d.ActiveGame = activeGame
 		d.TeamMode = true
 	}
@@ -295,7 +296,7 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 		}
 		if d.ActiveGame != nil {
 			teams, _ := m.db.GetTriviaTeams(d.ActiveGame.ID)
-			desc.WriteString("A **Team Trivia Game** is already active in this channel!\n\n")
+			desc.WriteString("You already have an active **Team Trivia Game** in this channel!\n\n")
 			for _, t := range teams {
 				prefix := ""
 				if t.Emoji != "" {
@@ -303,9 +304,9 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 				}
 				desc.WriteString(fmt.Sprintf("• %s**%s** — %d pts (%d players)\n", prefix, t.Name, t.Score, len(t.MemberIDs)))
 			}
-			desc.WriteString("\nClick **Back to Round Setup** to post rounds into this game, or use the **End Trivia Game** button on the lobby message to finish and clear teams.")
+			desc.WriteString("\nClick **Back to Round Setup** to post rounds into your game, or **End Team Game** (or `/trivia-end`) to post final standings and clear teams.")
 		} else {
-			desc.WriteString("Configure teams for a multi-round **Team Trivia Game** in this channel. When you open the lobby, players click to join a team. When you end the game, final standings are posted and teams are cleared.\n\n**Teams:**\n")
+			desc.WriteString("Configure teams for your own multi-round **Team Trivia Game** in this channel (bound to you so multiple hosts can run games at once). When you end the game, final standings are posted and teams are cleared.\n\n**Teams:**\n")
 			if len(d.PendingTeam) == 0 {
 				desc.WriteString("_(no teams yet — add at least 2)_\n")
 			}
@@ -444,6 +445,12 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 							Style:    discordgo.PrimaryButton,
 							CustomID: d.id(wizBackID),
 							Emoji:    &discordgo.ComponentEmoji{Name: "⬅️"},
+						},
+						discordgo.Button{
+							Label:    "End Team Game",
+							Style:    discordgo.DangerButton,
+							CustomID: d.id(wizTeamEndID),
+							Emoji:    &discordgo.ComponentEmoji{Name: "🏁"},
 						},
 					},
 				},
@@ -705,7 +712,7 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 	case wizModeToggleID:
 		if !d.TeamMode {
 			d.TeamMode = true
-			if activeGame, err := m.db.GetActiveTriviaGameByChannel(d.ChannelID); err == nil {
+			if activeGame, err := m.db.GetActiveTriviaGameByCreator(d.ChannelID, d.CreatorID); err == nil {
 				d.ActiveGame = activeGame
 			}
 			if d.ActiveGame == nil {
@@ -714,6 +721,24 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		} else {
 			d.TeamMode = false
 		}
+		m.updateWizardMessage(s, i, d)
+		return
+
+	case wizTeamEndID:
+		if d.ActiveGame == nil {
+			d.Notice = "⚠️ You don't have an active team game in this channel."
+			m.updateWizardMessage(s, i, d)
+			return
+		}
+		if _, err := m.endTeamGameAndAnnounce(s, d.ActiveGame); err != nil {
+			d.Notice = fmt.Sprintf("❌ Failed to end team game: %v", err)
+			m.updateWizardMessage(s, i, d)
+			return
+		}
+		d.ActiveGame = nil
+		d.TeamMode = false
+		d.Page = pageMain
+		d.Notice = "🏁 Your team trivia game has ended and teams were cleared!"
 		m.updateWizardMessage(s, i, d)
 		return
 

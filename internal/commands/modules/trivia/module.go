@@ -125,6 +125,23 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 		},
 		HandlerFunc: m.handleTriviaCommand,
 	}
+
+	cmds["trivia-end"] = &types.Command{
+		ApplicationCommand: &discordgo.ApplicationCommand{
+			Name:        "trivia-end",
+			Description: "End your active team trivia game in this channel and clear teams",
+			Contexts:    &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionUser,
+					Name:        "host",
+					Description: "(Moderators) End another host's active team trivia game in this channel",
+					Required:    false,
+				},
+			},
+		},
+		HandlerFunc: m.handleTriviaEndCommand,
+	}
 }
 
 // Service returns the background service for closing expired trivia rounds.

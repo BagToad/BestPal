@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS trivia_games (
 );
 
 CREATE INDEX IF NOT EXISTS idx_trivia_games_channel_status ON trivia_games(channel_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_trivia_games_active_host ON trivia_games(channel_id, creator_id) WHERE status = 'active';
 
 CREATE TABLE IF NOT EXISTS trivia_teams (
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -637,18 +638,18 @@ func (db *DB) SetTriviaGameLobbyMessageID(gameID int64, messageID string) error 
 	return err
 }
 
-// GetActiveTriviaGameByChannel returns the active team game in a channel, or nil if none.
-func (db *DB) GetActiveTriviaGameByChannel(channelID string) (*TriviaGame, error) {
+// GetActiveTriviaGameByCreator returns the active team game hosted by creatorID in a channel, or nil if none.
+func (db *DB) GetActiveTriviaGameByCreator(channelID, creatorID string) (*TriviaGame, error) {
 	var g TriviaGame
 	var createdAt int64
 	var endedAt sql.NullInt64
 	err := db.conn.QueryRow(`
 		SELECT id, guild_id, channel_id, creator_id, lobby_message_id, status, created_at, ended_at
 		FROM trivia_games
-		WHERE channel_id = ? AND status = ?
+		WHERE channel_id = ? AND creator_id = ? AND status = ?
 		ORDER BY id DESC
 		LIMIT 1
-	`, channelID, TriviaGameStatusActive).Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.LobbyMessageID, &g.Status, &createdAt, &endedAt)
+	`, channelID, creatorID, TriviaGameStatusActive).Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.LobbyMessageID, &g.Status, &createdAt, &endedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

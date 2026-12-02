@@ -694,7 +694,7 @@ func (m *Module) buildRevealAnnouncement(res *database.TriviaRoundResults) strin
 
 func renderTeamLobbyEmbed(game *database.TriviaGame, teams []database.TriviaTeam) *discordgo.MessageEmbed {
 	var sb strings.Builder
-	sb.WriteString("Click a team button below to join! Every correct answer in this channel's trivia rounds earns **+1 point** for your team.\n\n")
+	sb.WriteString(fmt.Sprintf("**Host:** <@%s>\nClick a team button below to join! Every correct answer in <@%s>'s trivia rounds earns **+1 point** for your team.\n\n", game.CreatorID, game.CreatorID))
 	for _, t := range teams {
 		prefix := ""
 		if t.Emoji != "" {
@@ -702,20 +702,16 @@ func renderTeamLobbyEmbed(game *database.TriviaGame, teams []database.TriviaTeam
 		}
 		members := "_(empty)_"
 		if len(t.MemberIDs) > 0 {
-			mList := make([]string, 0, len(t.MemberIDs))
-			for _, uid := range t.MemberIDs {
-				mList = append(mList, fmt.Sprintf("<@%s>", uid))
-			}
-			members = strings.Join(mList, ", ")
+			members = formatVoterMentions(t.MemberIDs, 300)
 		}
 		sb.WriteString(fmt.Sprintf("%s**%s** (%d pts): %s\n", prefix, t.Name, t.Score, members))
 	}
 	return &discordgo.MessageEmbed{
 		Title:       "👥 Team Trivia Game Lobby",
-		Description: sb.String(),
+		Description: truncate(sb.String(), 4096),
 		Color:       utils.Colors.Fancy(),
 		Footer: &discordgo.MessageEmbedFooter{
-			Text: "Host or moderators can click End Trivia Game to finish and clear teams",
+			Text: "Host can end this game anytime with /trivia-end or the button below",
 		},
 	}
 }
@@ -807,6 +803,111 @@ func (m *Module) handleJoinTeamButton(s *discordgo.Session, i *discordgo.Interac
 	})
 }
 
+func buildEndedTeamGameEmbed(game *database.TriviaGame, finalTeams []database.TriviaTeam) *discordgo.MessageEmbed {
+	sort.Slice(finalTeams, func(a, b int) bool {
+		if finalTeams[a].Score != finalTeams[b].Score {
+			return finalTeams[a].Score > finalTeams[b].Score
+		}
+		return finalTeams[a].ID < finalTeams[b].ID
+	})
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("**Host:** <@%s>\nTeams have been cleared! Here are the final standings:\n\n", game.CreatorID))
+	for idx, t := range finalTeams {
+		prefix := ""
+		if t.Emoji != "" {
+			prefix = t.Emoji + " "
+		}
+		medal := fmt.Sprintf("%d.", idx+1)
+		switch idx {
+		case 0:
+			medal = "🥇"
+		case 1:
+			medal = "🥈"
+		case 2:
+			medal = "🥉"
+		}
+		sb.WriteString(fmt.Sprintf("%s %s**%s** — **%d** pts (%d players)\n", medal, prefix, t.Name, t.Score, len(t.MemberIDs)))
+	}
+
+	return &discordgo.MessageEmbed{
+		Title:       "🏆 Team Trivia Game Ended!",
+		Description: sb.String(),
+		Color:       utils.Colors.Ok(),
+	}
+}
+
+func (m *Module) endTeamGameAndAnnounce(s *discordgo.Session, game *database.TriviaGame) (*discordgo.MessageEmbed, error) {
+	finalTeams, err := m.db.EndTriviaGame(game.ID, m.now())
+	if err != nil {
+		return nil, err
+	}
+	endedEmbed := buildEndedTeamGameEmbed(game, finalTeams)
+
+	if game.LobbyMessageID != "" {
+		embeds := []*discordgo.MessageEmbed{endedEmbed}
+		emptyComps := []discordgo.MessageComponent{}
+		_, _ = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+			Channel:    game.ChannelID,
+			ID:         game.LobbyMessageID,
+			Embeds:     &embeds,
+			Components: &emptyComps,
+		})
+	}
+	_, _ = s.ChannelMessageSendEmbed(game.ChannelID, endedEmbed)
+	return endedEmbed, nil
+}
+
+func (m *Module) handleTriviaEndCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if m.db == nil {
+		m.respondEphemeral(s, i, "❌ Database is unavailable.")
+		return
+	}
+	callerID := interactionUserID(i)
+	if callerID == "" {
+		m.respondEphemeral(s, i, "❌ Could not identify user.")
+		return
+	}
+
+	targetHostID := callerID
+	for _, opt := range i.ApplicationCommandData().Options {
+		if opt.Name == "host" {
+			if u := opt.UserValue(s); u != nil {
+				targetHostID = u.ID
+			}
+		}
+	}
+
+	if targetHostID != callerID && !m.canManageTrivia(i, targetHostID) {
+		m.respondEphemeral(s, i, "❌ Only moderators can end someone else's team trivia game.")
+		return
+	}
+
+	game, err := m.db.GetActiveTriviaGameByCreator(i.ChannelID, targetHostID)
+	if err != nil {
+		m.respondEphemeral(s, i, "❌ Failed to look up active team trivia game.")
+		return
+	}
+	if game == nil {
+		if targetHostID == callerID {
+			m.respondEphemeral(s, i, "You don't have an active team trivia game in this channel.")
+		} else {
+			m.respondEphemeral(s, i, fmt.Sprintf("<@%s> doesn't have an active team trivia game in this channel.", targetHostID))
+		}
+		return
+	}
+
+	if _, err := m.endTeamGameAndAnnounce(s, game); err != nil {
+		if errors.Is(err, database.ErrTriviaGameEnded) {
+			m.respondEphemeral(s, i, "That team trivia game has already ended.")
+			return
+		}
+		m.respondEphemeral(s, i, "❌ Failed to end team trivia game.")
+		return
+	}
+	m.respondEphemeral(s, i, "🏁 Team trivia game ended and teams cleared!")
+}
+
 func (m *Module) handleEndGameButton(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	parts := strings.Split(i.MessageComponentData().CustomID, ":")
 	if len(parts) != 4 {
@@ -839,37 +940,7 @@ func (m *Module) handleEndGameButton(s *discordgo.Session, i *discordgo.Interact
 		return
 	}
 
-	sort.Slice(finalTeams, func(a, b int) bool {
-		if finalTeams[a].Score != finalTeams[b].Score {
-			return finalTeams[a].Score > finalTeams[b].Score
-		}
-		return finalTeams[a].ID < finalTeams[b].ID
-	})
-
-	var sb strings.Builder
-	sb.WriteString("Teams have been cleared! Here are the final standings:\n\n")
-	for idx, t := range finalTeams {
-		prefix := ""
-		if t.Emoji != "" {
-			prefix = t.Emoji + " "
-		}
-		medal := fmt.Sprintf("%d.", idx+1)
-		switch idx {
-		case 0:
-			medal = "🥇"
-		case 1:
-			medal = "🥈"
-		case 2:
-			medal = "🥉"
-		}
-		sb.WriteString(fmt.Sprintf("%s %s**%s** — **%d** pts (%d players)\n", medal, prefix, t.Name, t.Score, len(t.MemberIDs)))
-	}
-
-	endedEmbed := &discordgo.MessageEmbed{
-		Title:       "🏆 Team Trivia Game Ended!",
-		Description: sb.String(),
-		Color:       utils.Colors.Ok(),
-	}
+	endedEmbed := buildEndedTeamGameEmbed(game, finalTeams)
 
 	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseUpdateMessage,

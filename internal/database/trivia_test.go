@@ -186,6 +186,23 @@ func TestTriviaTeamGameScoringAndCleanup(t *testing.T) {
 		t.Fatalf("expected Red Team +2 points, got %+v", res.TeamPointsAdded)
 	}
 
+	// A second host can run their own team game in the same channel simultaneously.
+	game2, _, err := db.CreateTriviaGame("g1", "c1", "host-2", []TriviaTeam{
+		{Name: "Green Team", Emoji: "🟢"},
+		{Name: "Yellow Team", Emoji: "🟡"},
+	})
+	if err != nil {
+		t.Fatalf("CreateTriviaGame host-2: %v", err)
+	}
+	got1, err := db.GetActiveTriviaGameByCreator("c1", "host-1")
+	if err != nil || got1 == nil || got1.ID != game.ID {
+		t.Fatalf("expected host-1 active game %d, got %+v (err=%v)", game.ID, got1, err)
+	}
+	got2, err := db.GetActiveTriviaGameByCreator("c1", "host-2")
+	if err != nil || got2 == nil || got2.ID != game2.ID {
+		t.Fatalf("expected host-2 active game %d, got %+v (err=%v)", game2.ID, got2, err)
+	}
+
 	finalTeams, err := db.EndTriviaGame(game.ID, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("EndTriviaGame: %v", err)
@@ -194,13 +211,17 @@ func TestTriviaTeamGameScoringAndCleanup(t *testing.T) {
 		t.Fatalf("unexpected final Red Team state: %+v", finalTeams[0])
 	}
 
-	// Verify teams & memberships were cleared and no active game remains.
-	active, err := db.GetActiveTriviaGameByChannel("c1")
+	// Verify host-1's teams & memberships were cleared while host-2's game remains active.
+	active, err := db.GetActiveTriviaGameByCreator("c1", "host-1")
 	if err != nil {
-		t.Fatalf("GetActiveTriviaGameByChannel: %v", err)
+		t.Fatalf("GetActiveTriviaGameByCreator host-1: %v", err)
 	}
 	if active != nil {
-		t.Fatalf("expected nil active game after ending, got %+v", active)
+		t.Fatalf("expected nil active game for host-1 after ending, got %+v", active)
+	}
+	stillActive2, err := db.GetActiveTriviaGameByCreator("c1", "host-2")
+	if err != nil || stillActive2 == nil || stillActive2.ID != game2.ID {
+		t.Fatalf("expected host-2 game to remain active, got %+v (err=%v)", stillActive2, err)
 	}
 	remainingTeams, err := db.GetTriviaTeams(game.ID)
 	if err != nil {

@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS trivia_rounds (
 	message_id   TEXT NOT NULL DEFAULT '',
 	creator_id   TEXT NOT NULL,
 	game_id      INTEGER,
+	title        TEXT NOT NULL DEFAULT '',
 	question     TEXT NOT NULL,
 	photo_url    TEXT NOT NULL DEFAULT '',
 	multi_select BOOLEAN NOT NULL DEFAULT 0,
@@ -158,6 +159,34 @@ func (db *DB) migrateTrivia() error {
 	if _, err := db.conn.Exec(`DROP INDEX IF EXISTS idx_trivia_games_active_host`); err != nil {
 		return fmt.Errorf("drop legacy unique trivia game index: %w", err)
 	}
+
+	rrows, err := db.conn.Query(`PRAGMA table_info(trivia_rounds)`)
+	if err != nil {
+		return fmt.Errorf("check trivia_rounds schema: %w", err)
+	}
+	hasTitle := false
+	for rrows.Next() {
+		var cid int
+		var colName, ctype string
+		var notnull int
+		var dfltValue *string
+		var pk int
+		if err := rrows.Scan(&cid, &colName, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			_ = rrows.Close()
+			return fmt.Errorf("scan trivia_rounds table_info: %w", err)
+		}
+		if colName == "title" {
+			hasTitle = true
+		}
+	}
+	if err := rrows.Close(); err != nil {
+		return err
+	}
+	if !hasTitle {
+		if _, err := db.conn.Exec(`ALTER TABLE trivia_rounds ADD COLUMN title TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add title column to trivia_rounds: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -180,6 +209,7 @@ type TriviaRound struct {
 	CreatorID   string
 	GameID      *int64
 	GameName    string
+	Title       string
 	Question    string
 	PhotoURL    string
 	MultiSelect bool
@@ -244,9 +274,9 @@ func (db *DB) CreateTriviaRound(round *TriviaRound, options []TriviaOption) (*Tr
 	}
 
 	res, err := tx.Exec(`
-		INSERT INTO trivia_rounds (guild_id, channel_id, message_id, creator_id, game_id, question, photo_url, multi_select, status, ends_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, round.GuildID, round.ChannelID, round.MessageID, round.CreatorID, gameID, round.Question, round.PhotoURL, round.MultiSelect, TriviaRoundStatusOpen, endsAt, createdAt.Unix())
+		INSERT INTO trivia_rounds (guild_id, channel_id, message_id, creator_id, game_id, title, question, photo_url, multi_select, status, ends_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, round.GuildID, round.ChannelID, round.MessageID, round.CreatorID, gameID, round.Title, round.Question, round.PhotoURL, round.MultiSelect, TriviaRoundStatusOpen, endsAt, createdAt.Unix())
 	if err != nil {
 		return nil, fmt.Errorf("insert trivia round: %w", err)
 	}
@@ -306,11 +336,11 @@ func (db *DB) GetTriviaRound(roundID int64) (*TriviaRound, error) {
 	var createdAt int64
 
 	err := db.conn.QueryRow(`
-		SELECT r.id, r.guild_id, r.channel_id, r.message_id, r.creator_id, r.game_id, COALESCE(g.name, ''), r.question, r.photo_url, r.multi_select, r.status, r.ends_at, r.created_at, r.closed_at
+		SELECT r.id, r.guild_id, r.channel_id, r.message_id, r.creator_id, r.game_id, COALESCE(g.name, ''), r.title, r.question, r.photo_url, r.multi_select, r.status, r.ends_at, r.created_at, r.closed_at
 		FROM trivia_rounds r
 		LEFT JOIN trivia_games g ON g.id = r.game_id
 		WHERE r.id = ?
-	`, roundID).Scan(&r.ID, &r.GuildID, &r.ChannelID, &r.MessageID, &r.CreatorID, &gameID, &r.GameName, &r.Question, &r.PhotoURL, &r.MultiSelect, &r.Status, &endsAt, &createdAt, &closedAt)
+	`, roundID).Scan(&r.ID, &r.GuildID, &r.ChannelID, &r.MessageID, &r.CreatorID, &gameID, &r.GameName, &r.Title, &r.Question, &r.PhotoURL, &r.MultiSelect, &r.Status, &endsAt, &createdAt, &closedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTriviaRoundNotFound
 	}

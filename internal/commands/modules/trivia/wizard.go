@@ -77,8 +77,9 @@ type triviaDraft struct {
 	GuildID     string
 	ChannelID   string
 	CreatorID   string
-	Page        wizardPage
-	Question    string
+	Page            wizardPage
+	Title           string
+	Question        string
 	PhotoURL    string
 	OptionCount int
 	Options     []optionDraft
@@ -239,6 +240,8 @@ func (m *Module) handleTriviaCommand(s *discordgo.Session, i *discordgo.Interact
 	data := i.ApplicationCommandData()
 	for _, opt := range data.Options {
 		switch opt.Name {
+		case "title":
+			d.Title = strings.TrimSpace(opt.StringValue())
 		case "question":
 			d.Question = strings.TrimSpace(opt.StringValue())
 		case "options":
@@ -344,9 +347,16 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 		if d.Notice != "" {
 			sb.WriteString(d.Notice + "\n\n")
 		}
+		titleText := strings.TrimSpace(d.Title)
+		if titleText == "" && d.TeamMode && d.ActiveGame != nil {
+			titleText = displayGameName(d.ActiveGame) + " _(from team game)_"
+		} else if titleText == "" {
+			titleText = "_(optional — click Title & Question)_"
+		}
+		sb.WriteString(fmt.Sprintf("**Title:** %s\n", titleText))
 		qText := strings.TrimSpace(d.Question)
 		if qText == "" {
-			qText = "_(not set yet — click Question & Photo)_"
+			qText = "_(not set yet — click Title & Question)_"
 		}
 		sb.WriteString(fmt.Sprintf("**Question:** %s\n", qText))
 		if d.PhotoURL != "" {
@@ -572,7 +582,7 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 		lastFirstBatch := optionLetter(min(5, d.OptionCount))
 		row1Btns := []discordgo.MessageComponent{
 			discordgo.Button{
-				Label:    "Question & Photo",
+				Label:    "Title & Question",
 				Style:    discordgo.SecondaryButton,
 				CustomID: d.id(wizEditQID),
 				Emoji:    &discordgo.ComponentEmoji{Name: "📝"},
@@ -908,8 +918,21 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 			Type: discordgo.InteractionResponseModal,
 			Data: &discordgo.InteractionResponseData{
 				CustomID: d.id(wizModalQID),
-				Title:    "Question & Photo",
+				Title:    "Title, Question & Photo",
 				Components: []discordgo.MessageComponent{
+					discordgo.ActionsRow{
+						Components: []discordgo.MessageComponent{
+							discordgo.TextInput{
+								CustomID:    "title",
+								Label:       "Game / Trivia Title (optional)",
+								Style:       discordgo.TextInputShort,
+								Placeholder: "e.g. Pokemon Trivia, Movie Night",
+								Value:       d.Title,
+								Required:    boolPtr(false),
+								MaxLength:   60,
+							},
+						},
+					},
 					discordgo.ActionsRow{
 						Components: []discordgo.MessageComponent{
 							discordgo.TextInput{
@@ -1070,8 +1093,12 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 			return
 		}
 		if strings.TrimSpace(d.GameName) == "" {
-			m.openGameNameModal(s, i, d, true)
-			return
+			if strings.TrimSpace(d.Title) != "" {
+				d.GameName = strings.TrimSpace(d.Title)
+			} else {
+				m.openGameNameModal(s, i, d, true)
+				return
+			}
 		}
 		m.launchTeamLobby(s, i, d)
 		return
@@ -1190,11 +1217,13 @@ func (m *Module) handleWizardModalSubmit(s *discordgo.Session, i *discordgo.Inte
 
 	switch base {
 	case wizModalQID:
+		title := strings.TrimSpace(modalField(i, "title"))
 		q := strings.TrimSpace(modalField(i, "question"))
 		photo := strings.TrimSpace(modalField(i, "photo_url"))
 		if !validImageURL(photo) {
 			d.Notice = "⚠️ Photo URL must start with http:// or https://."
 		} else {
+			d.Title = title
 			d.Question = q
 			d.PhotoURL = photo
 		}
@@ -1238,6 +1267,10 @@ func (m *Module) openGameNameModal(s *discordgo.Session, i *discordgo.Interactio
 	if launchAfter {
 		title = "Name & Open Team Lobby"
 	}
+	prefill := strings.TrimSpace(d.GameName)
+	if prefill == "" {
+		prefill = strings.TrimSpace(d.Title)
+	}
 	comps := []discordgo.MessageComponent{
 		discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
@@ -1246,7 +1279,7 @@ func (m *Module) openGameNameModal(s *discordgo.Session, i *discordgo.Interactio
 					Label:       "Trivia Game Name",
 					Style:       discordgo.TextInputShort,
 					Placeholder: "e.g. Friday Movie Trivia",
-					Value:       d.GameName,
+					Value:       prefill,
 					Required:    boolPtr(true),
 					MaxLength:   60,
 				},

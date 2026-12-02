@@ -103,6 +103,12 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "title",
+					Description: "Optional game / category title (e.g. Pokemon Trivia)",
+					Required:    false,
+				},
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "question",
 					Description: "The trivia question (can also be edited in setup)",
 					Required:    false,

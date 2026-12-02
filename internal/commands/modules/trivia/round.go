@@ -48,6 +48,7 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) (*databas
 		CreatorID:   d.CreatorID,
 		GameID:      gameID,
 		GameName:    gameName,
+		Title:       strings.TrimSpace(d.Title),
 		Question:    strings.TrimSpace(d.Question),
 		PhotoURL:    strings.TrimSpace(d.PhotoURL),
 		MultiSelect: d.MultiSelect,
@@ -127,10 +128,12 @@ func renderOpenRoundEmbeds(round *database.TriviaRound, totalVoters int) []*disc
 			Text: "Once you vote, your answer is locked in • Results stay hidden until the round ends",
 		},
 	}
-	if round.GameID != nil {
-		if gLabel := roundGameLabel(round); gLabel != "" {
-			mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: "🏆 " + truncate(gLabel, 240)}
+	if gLabel := roundGameLabel(round); gLabel != "" {
+		prefix := "🏷️ "
+		if round.GameID != nil {
+			prefix = "🏆 "
 		}
+		mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: prefix + truncate(gLabel, 240)}
 	}
 	if round.PhotoURL != "" {
 		mainEmbed.Image = &discordgo.MessageEmbedImage{URL: round.PhotoURL}
@@ -253,10 +256,12 @@ func renderClosedRoundEmbeds(res *database.TriviaRoundResults) []*discordgo.Mess
 			Text: "Round closed",
 		},
 	}
-	if round.GameID != nil {
-		if gLabel := roundGameLabel(round); gLabel != "" {
-			mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: "🏆 " + truncate(gLabel, 240)}
+	if gLabel := roundGameLabel(round); gLabel != "" {
+		prefix := "🏷️ "
+		if round.GameID != nil {
+			prefix = "🏆 "
 		}
+		mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: prefix + truncate(gLabel, 240)}
 	}
 	if round.PhotoURL != "" {
 		mainEmbed.Image = &discordgo.MessageEmbedImage{URL: round.PhotoURL}
@@ -265,7 +270,13 @@ func renderClosedRoundEmbeds(res *database.TriviaRoundResults) []*discordgo.Mess
 }
 
 func roundGameLabel(round *database.TriviaRound) string {
-	if round == nil || round.GameID == nil {
+	if round == nil {
+		return ""
+	}
+	if title := strings.TrimSpace(round.Title); title != "" {
+		return title
+	}
+	if round.GameID == nil {
 		return ""
 	}
 	if name := strings.TrimSpace(round.GameName); name != "" {

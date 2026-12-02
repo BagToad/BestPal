@@ -129,7 +129,7 @@ func TestClosedRoundRevealsAnswersCountsAndVoters(t *testing.T) {
 	m := New(&types.Dependencies{DB: db})
 
 	round, err := db.CreateTriviaRound(&database.TriviaRound{
-		GuildID: "g1", ChannelID: "c1", CreatorID: "host-1", Question: "2 + 2?",
+		GuildID: "g1", ChannelID: "c1", CreatorID: "host-1", Title: "Quick Math", Question: "2 + 2?",
 	}, []database.TriviaOption{
 		{Position: 1, Label: "3", IsCorrect: false},
 		{Position: 2, Label: "4", IsCorrect: true},
@@ -162,6 +162,9 @@ func TestClosedRoundRevealsAnswersCountsAndVoters(t *testing.T) {
 	closedEmbeds := renderClosedRoundEmbeds(res)
 	if len(closedEmbeds) != 1 {
 		t.Fatalf("expected 1 closed embed, got %d", len(closedEmbeds))
+	}
+	if closedEmbeds[0].Author == nil || !strings.Contains(closedEmbeds[0].Author.Name, "Quick Math") {
+		t.Fatalf("closed embed should show individual round title badge, got %+v", closedEmbeds[0].Author)
 	}
 	if !strings.Contains(closedEmbeds[0].Description, "**B.** **4** ✅") {
 		t.Fatalf("closed embed should mark correct lettered option:\n%s", closedEmbeds[0].Description)

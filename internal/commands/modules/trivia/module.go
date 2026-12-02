@@ -25,6 +25,12 @@ const (
 	maxTeams   = 10
 )
 
+type hostVoteTracker struct {
+	AppID     string
+	Token     string
+	ExpiresAt time.Time
+}
+
 // Module implements the /trivia slash command and interactive trivia rounds.
 type Module struct {
 	config  *config.Config
@@ -35,6 +41,12 @@ type Module struct {
 	drafts   map[string]*triviaDraft
 	draftSeq uint64
 	nowFn    func() time.Time
+
+	trackerMu    sync.Mutex
+	hostTrackers map[int64]*hostVoteTracker
+
+	roundLockMu sync.Mutex
+	roundLocks  map[int64]*sync.Mutex
 }
 
 // Service implements types.ModuleService to periodically close expired rounds.
@@ -46,13 +58,29 @@ type Service struct {
 // New creates a new trivia command module.
 func New(deps *types.Dependencies) *Module {
 	m := &Module{
-		config: deps.Config,
-		db:     deps.DB,
-		drafts: make(map[string]*triviaDraft),
-		nowFn:  func() time.Time { return time.Now().UTC() },
+		config:       deps.Config,
+		db:           deps.DB,
+		drafts:       make(map[string]*triviaDraft),
+		hostTrackers: make(map[int64]*hostVoteTracker),
+		roundLocks:   make(map[int64]*sync.Mutex),
+		nowFn:        func() time.Time { return time.Now().UTC() },
 	}
 	m.service = &Service{module: m}
 	return m
+}
+
+func (m *Module) roundMutex(roundID int64) *sync.Mutex {
+	m.roundLockMu.Lock()
+	defer m.roundLockMu.Unlock()
+	if m.roundLocks == nil {
+		m.roundLocks = make(map[int64]*sync.Mutex)
+	}
+	mu := m.roundLocks[roundID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.roundLocks[roundID] = mu
+	}
+	return mu
 }
 
 func (m *Module) now() time.Time {
@@ -141,6 +169,10 @@ func (m *Module) HandleComponent(s *discordgo.Session, i *discordgo.InteractionC
 		m.handleMultiVote(s, i)
 	case strings.HasPrefix(cid, "trivia:end:"):
 		m.handleEndRoundButton(s, i)
+	case strings.HasPrefix(cid, "trivia:hostview:"):
+		m.handleHostViewButton(s, i, false)
+	case strings.HasPrefix(cid, "trivia:hostrefresh:"):
+		m.handleHostViewButton(s, i, true)
 	case strings.HasPrefix(cid, "trivia:team:join:"):
 		m.handleJoinTeamButton(s, i)
 	case strings.HasPrefix(cid, "trivia:game:end:"):
@@ -287,12 +319,51 @@ func truncate(s string, maxLen int) string {
 	return string(runes[:maxLen-1]) + "…"
 }
 
-func defaultOptionEmoji(pos int) string {
-	emojis := []string{"1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"}
-	if pos >= 1 && pos <= len(emojis) {
-		return emojis[pos-1]
+// optionLetter returns A..Z for 1-based option positions.
+func optionLetter(pos int) string {
+	if pos >= 1 && pos <= 26 {
+		return string(rune('A' + pos - 1))
 	}
-	return fmt.Sprintf("%d.", pos)
+	return fmt.Sprintf("%d", pos)
+}
+
+// formatOptionPrefix returns "**A.**" or "**A.** 🔥" when an option has a custom emoji.
+func formatOptionPrefix(pos int, emoji string) string {
+	letter := optionLetter(pos)
+	emoji = strings.TrimSpace(emoji)
+	if emoji != "" {
+		return fmt.Sprintf("**%s.** %s", letter, emoji)
+	}
+	return fmt.Sprintf("**%s.**", letter)
+}
+
+// formatVoterMentions formats user IDs as comma-separated mentions, truncating gracefully
+// with "+N more" if it would exceed maxChars.
+func formatVoterMentions(userIDs []string, maxChars int) string {
+	if len(userIDs) == 0 {
+		return "_(none)_"
+	}
+	var sb strings.Builder
+	for idx, uid := range userIDs {
+		part := fmt.Sprintf("<@%s>", uid)
+		if idx > 0 {
+			part = ", " + part
+		}
+		remaining := len(userIDs) - idx - 1
+		reserve := 0
+		if remaining > 0 {
+			reserve = len(fmt.Sprintf(" +%d more", remaining))
+		}
+		if maxChars > 0 && sb.Len()+len(part)+reserve > maxChars {
+			if idx == 0 {
+				return fmt.Sprintf("+%d voters", len(userIDs))
+			}
+			sb.WriteString(fmt.Sprintf(" +%d more", len(userIDs)-idx))
+			break
+		}
+		sb.WriteString(part)
+	}
+	return sb.String()
 }
 
 func sortedUniqueInt64(vals []int64) []int64 {

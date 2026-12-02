@@ -93,9 +93,27 @@ func TestOpenRoundHidesCountsAndCorrectAnswers(t *testing.T) {
 	if embeds[1].Image == nil || embeds[1].Image.URL != "https://example.com/bulba.png" {
 		t.Fatalf("expected option picture on secondary embed")
 	}
+	if !strings.Contains(mainDesc, "**A.**") || !strings.Contains(mainDesc, "**B.**") {
+		t.Fatalf("expected lettered options A/B in open embed, got:\n%s", mainDesc)
+	}
+
+	// Single-select vote buttons should only be the letters (no option text).
+	comps := renderOpenRoundComponents(round)
+	if len(comps) < 2 {
+		t.Fatalf("expected vote row + control row, got %d rows", len(comps))
+	}
+	voteRow, ok := comps[0].(discordgo.ActionsRow)
+	if !ok || len(voteRow.Components) != 2 {
+		t.Fatalf("expected 2 vote buttons in first row, got %+v", comps[0])
+	}
+	btnA := voteRow.Components[0].(discordgo.Button)
+	btnB := voteRow.Components[1].(discordgo.Button)
+	if btnA.Label != "A" || btnB.Label != "B" {
+		t.Fatalf("expected letter-only vote buttons A and B, got %q and %q", btnA.Label, btnB.Label)
+	}
 }
 
-func TestClosedRoundRevealsAnswersCountsAndPingsWinners(t *testing.T) {
+func TestClosedRoundRevealsAnswersCountsAndVoters(t *testing.T) {
 	db, err := database.NewDB(":memory:")
 	if err != nil {
 		t.Fatalf("NewDB: %v", err)
@@ -117,6 +135,19 @@ func TestClosedRoundRevealsAnswersCountsAndPingsWinners(t *testing.T) {
 	_, _ = db.RecordTriviaVote(round.ID, "winner-1", []int64{round.Options[1].ID}, true)
 	_, _ = db.RecordTriviaVote(round.ID, "loser-1", []int64{round.Options[0].ID}, false)
 
+	// Host live view while open should show who voted for what.
+	liveRes, err := db.GetTriviaRoundResults(round.ID)
+	if err != nil {
+		t.Fatalf("GetTriviaRoundResults: %v", err)
+	}
+	hostEmbed := renderHostTrackerEmbed(liveRes)
+	if !strings.Contains(hostEmbed.Description, "<@winner-1>") || !strings.Contains(hostEmbed.Description, "<@loser-1>") {
+		t.Fatalf("host live tracker should show all voters while open:\n%s", hostEmbed.Description)
+	}
+	if !strings.Contains(hostEmbed.Description, "**A.**") || !strings.Contains(hostEmbed.Description, "**B.**") {
+		t.Fatalf("host live tracker should use lettered options:\n%s", hostEmbed.Description)
+	}
+
 	res, err := db.CloseTriviaRound(round.ID, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("CloseTriviaRound: %v", err)
@@ -126,19 +157,25 @@ func TestClosedRoundRevealsAnswersCountsAndPingsWinners(t *testing.T) {
 	if len(closedEmbeds) != 1 {
 		t.Fatalf("expected 1 closed embed, got %d", len(closedEmbeds))
 	}
-	if !strings.Contains(closedEmbeds[0].Description, "**4** ✅") {
-		t.Fatalf("closed embed should mark correct option:\n%s", closedEmbeds[0].Description)
+	if !strings.Contains(closedEmbeds[0].Description, "**B.** **4** ✅") {
+		t.Fatalf("closed embed should mark correct lettered option:\n%s", closedEmbeds[0].Description)
 	}
 	if !strings.Contains(closedEmbeds[0].Description, "`1` (50%)") {
 		t.Fatalf("closed embed should show final vote counts:\n%s", closedEmbeds[0].Description)
 	}
+	if !strings.Contains(closedEmbeds[0].Description, "<@winner-1>") || !strings.Contains(closedEmbeds[0].Description, "<@loser-1>") {
+		t.Fatalf("closed embed should show who voted for what:\n%s", closedEmbeds[0].Description)
+	}
 
 	announcement := m.buildRevealAnnouncement(res)
-	if !strings.Contains(announcement, "<@winner-1>") {
-		t.Fatalf("announcement should ping winner-1:\n%s", announcement)
+	if !strings.Contains(announcement, "**A.** 3 (`1`): <@loser-1>") {
+		t.Fatalf("announcement should show who voted for A:\n%s", announcement)
 	}
-	if strings.Contains(announcement, "<@loser-1>") {
-		t.Fatalf("announcement must not ping loser-1:\n%s", announcement)
+	if !strings.Contains(announcement, "**B.** 4 ✅ (`1`): <@winner-1>") {
+		t.Fatalf("announcement should show who voted for B:\n%s", announcement)
+	}
+	if !strings.Contains(announcement, "🎉 **Got it right (1):** <@winner-1>") {
+		t.Fatalf("announcement should highlight winner-1 in Got it right section:\n%s", announcement)
 	}
 }
 

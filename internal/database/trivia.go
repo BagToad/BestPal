@@ -171,11 +171,12 @@ type TriviaVote struct {
 	CreatedAt time.Time
 }
 
-// TriviaRoundResults holds the revealed results after a round ends.
+// TriviaRoundResults holds the vote breakdown for a round (live for host or revealed after close).
 type TriviaRoundResults struct {
 	Round            *TriviaRound
 	TotalVoters      int
 	OptionVoteCounts map[int64]int
+	OptionVoters     map[int64][]string
 	CorrectUserIDs   []string
 	TeamPointsAdded  map[int64]int
 }
@@ -378,6 +379,61 @@ func (db *DB) CountTriviaVoters(roundID int64) (int, error) {
 	return total, err
 }
 
+// GetTriviaRoundResults returns the current vote breakdown for a round (open or closed).
+func (db *DB) GetTriviaRoundResults(roundID int64) (*TriviaRoundResults, error) {
+	round, err := db.GetTriviaRound(roundID)
+	if err != nil {
+		return nil, err
+	}
+
+	counts := make(map[int64]int)
+	voters := make(map[int64][]string)
+	var correctUsers []string
+	totalVoters := 0
+
+	rows, err := db.conn.Query(`
+		SELECT user_id, option_ids_json, is_correct
+		FROM trivia_votes
+		WHERE round_id = ?
+		ORDER BY created_at ASC, id ASC
+	`, roundID)
+	if err != nil {
+		return nil, fmt.Errorf("query trivia votes: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var userID, rawIDs string
+		var isCorrect bool
+		if err := rows.Scan(&userID, &rawIDs, &isCorrect); err != nil {
+			return nil, fmt.Errorf("scan trivia vote: %w", err)
+		}
+		totalVoters++
+		var optIDs []int64
+		if err := json.Unmarshal([]byte(rawIDs), &optIDs); err == nil {
+			for _, oid := range optIDs {
+				counts[oid]++
+				voters[oid] = append(voters[oid], userID)
+			}
+		}
+		if isCorrect {
+			correctUsers = append(correctUsers, userID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return &TriviaRoundResults{
+		Round:            round,
+		TotalVoters:      totalVoters,
+		OptionVoteCounts: counts,
+		OptionVoters:     voters,
+		CorrectUserIDs:   correctUsers,
+		TeamPointsAdded:  make(map[int64]int),
+	}, nil
+}
+
 // CloseTriviaRound atomically transitions an open round to closed, tallies final results,
 // and awards team points if the round belongs to an active team game.
 // Returns ErrTriviaRoundClosed if the round was already closed.
@@ -422,6 +478,7 @@ func (db *DB) CloseTriviaRound(roundID int64, now time.Time) (*TriviaRoundResult
 	}
 
 	counts := make(map[int64]int)
+	voters := make(map[int64][]string)
 	var correctUsers []string
 	totalVoters := 0
 
@@ -446,6 +503,7 @@ func (db *DB) CloseTriviaRound(roundID int64, now time.Time) (*TriviaRoundResult
 		if err := json.Unmarshal([]byte(rawIDs), &optIDs); err == nil {
 			for _, oid := range optIDs {
 				counts[oid]++
+				voters[oid] = append(voters[oid], userID)
 			}
 		}
 		if isCorrect {
@@ -489,6 +547,7 @@ func (db *DB) CloseTriviaRound(roundID int64, now time.Time) (*TriviaRoundResult
 		Round:            round,
 		TotalVoters:      totalVoters,
 		OptionVoteCounts: counts,
+		OptionVoters:     voters,
 		CorrectUserIDs:   correctUsers,
 		TeamPointsAdded:  teamPointsAdded,
 	}, nil

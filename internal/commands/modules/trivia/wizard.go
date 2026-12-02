@@ -198,10 +198,10 @@ func (d *triviaDraft) validateForPost() string {
 	for idx := 0; idx < d.OptionCount; idx++ {
 		opt := d.Options[idx]
 		if strings.TrimSpace(opt.Label) == "" {
-			return fmt.Sprintf("Option %d is blank — fill in all %d options (or reduce option count).", idx+1, d.OptionCount)
+			return fmt.Sprintf("Option %s is blank — fill in all %d options (or reduce option count).", optionLetter(idx+1), d.OptionCount)
 		}
 		if !validImageURL(opt.ImageURL) {
-			return fmt.Sprintf("Option %d has an invalid image URL.", idx+1)
+			return fmt.Sprintf("Option %s has an invalid image URL.", optionLetter(idx+1))
 		}
 		if opt.IsCorrect {
 			correctCount++
@@ -272,15 +272,11 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 			if label == "" {
 				label = "_(not set)_"
 			}
-			emojiStr := strings.TrimSpace(opt.Emoji)
-			if emojiStr == "" {
-				emojiStr = defaultOptionEmoji(idx + 1)
-			}
 			imgStatus := "none"
 			if strings.TrimSpace(opt.ImageURL) != "" {
-				imgStatus = "[set](" + opt.ImageURL + ")"
+				imgStatus = "set 🖼️"
 			}
-			lines = append(lines, fmt.Sprintf("%s **%d.** %s • Pic: %s", emojiStr, idx+1, label, imgStatus))
+			lines = append(lines, fmt.Sprintf("%s %s • Pic: %s", formatOptionPrefix(idx+1, opt.Emoji), label, imgStatus))
 		}
 		desc := "Pick an option below to set its text, custom emoji, or image URL.\n\n" + strings.Join(lines, "\n")
 		if d.Notice != "" {
@@ -360,10 +356,6 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 		sb.WriteString(fmt.Sprintf("**Options (%d):**\n", d.OptionCount))
 		for idx := 0; idx < d.OptionCount; idx++ {
 			opt := d.Options[idx]
-			emoji := strings.TrimSpace(opt.Emoji)
-			if emoji == "" {
-				emoji = defaultOptionEmoji(idx + 1)
-			}
 			label := strings.TrimSpace(opt.Label)
 			if label == "" {
 				label = "_(blank)_"
@@ -376,7 +368,7 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 			if strings.TrimSpace(opt.ImageURL) != "" {
 				picTag = " 🖼️"
 			}
-			sb.WriteString(fmt.Sprintf("%s %s%s%s\n", emoji, label, picTag, mark))
+			sb.WriteString(fmt.Sprintf("%s %s%s%s\n", formatOptionPrefix(idx+1, opt.Emoji), label, picTag, mark))
 		}
 
 		embed := &discordgo.MessageEmbed{
@@ -400,11 +392,12 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 		var opts []discordgo.SelectMenuOption
 		for idx := 0; idx < d.OptionCount; idx++ {
 			opt := d.Options[idx]
+			letter := optionLetter(idx + 1)
 			label := strings.TrimSpace(opt.Label)
 			if label == "" {
-				label = fmt.Sprintf("Option %d (blank)", idx+1)
+				label = fmt.Sprintf("Option %s (blank)", letter)
 			} else {
-				label = fmt.Sprintf("%d. %s", idx+1, label)
+				label = fmt.Sprintf("%s. %s", letter, label)
 			}
 			desc := "Click to set emoji or image URL"
 			if opt.ImageURL != "" {
@@ -505,6 +498,7 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 
 	default: // pageMain
 		// Row 1: Content editing buttons.
+		lastFirstBatch := optionLetter(min(5, d.OptionCount))
 		row1Btns := []discordgo.MessageComponent{
 			discordgo.Button{
 				Label:    "Question & Photo",
@@ -513,7 +507,7 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 				Emoji:    &discordgo.ComponentEmoji{Name: "📝"},
 			},
 			discordgo.Button{
-				Label:    "Options 1–5",
+				Label:    fmt.Sprintf("Options A–%s", lastFirstBatch),
 				Style:    discordgo.SecondaryButton,
 				CustomID: d.id(wizEditOpts1ID),
 				Emoji:    &discordgo.ComponentEmoji{Name: "✏️"},
@@ -521,7 +515,7 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 		}
 		if d.OptionCount > 5 {
 			row1Btns = append(row1Btns, discordgo.Button{
-				Label:    fmt.Sprintf("Options 6–%d", d.OptionCount),
+				Label:    fmt.Sprintf("Options F–%s", optionLetter(d.OptionCount)),
 				Style:    discordgo.SecondaryButton,
 				CustomID: d.id(wizEditOpts2ID),
 				Emoji:    &discordgo.ComponentEmoji{Name: "✏️"},
@@ -538,11 +532,12 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 		correctOpts := make([]discordgo.SelectMenuOption, 0, d.OptionCount)
 		for idx := 0; idx < d.OptionCount; idx++ {
 			opt := d.Options[idx]
+			letter := optionLetter(idx + 1)
 			lbl := strings.TrimSpace(opt.Label)
 			if lbl == "" {
-				lbl = fmt.Sprintf("Option %d", idx+1)
+				lbl = fmt.Sprintf("Option %s", letter)
 			} else {
-				lbl = fmt.Sprintf("%d. %s", idx+1, lbl)
+				lbl = fmt.Sprintf("%s. %s", letter, lbl)
 			}
 			correctOpts = append(correctOpts, discordgo.SelectMenuOption{
 				Label:   truncate(lbl, 100),
@@ -794,11 +789,12 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		return
 
 	case wizEditOpts1ID:
-		m.openOptionsModal(s, i, d, 0, min(5, d.OptionCount), d.id(wizModalOpts1ID), "Options 1–5")
+		endIdx := min(5, d.OptionCount)
+		m.openOptionsModal(s, i, d, 0, endIdx, d.id(wizModalOpts1ID), fmt.Sprintf("Options A–%s", optionLetter(endIdx)))
 		return
 
 	case wizEditOpts2ID:
-		m.openOptionsModal(s, i, d, 5, d.OptionCount, d.id(wizModalOpts2ID), fmt.Sprintf("Options 6–%d", d.OptionCount))
+		m.openOptionsModal(s, i, d, 5, d.OptionCount, d.id(wizModalOpts2ID), fmt.Sprintf("Options F–%s", optionLetter(d.OptionCount)))
 		return
 
 	case wizMediaPickID:
@@ -813,11 +809,12 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 			return
 		}
 		opt := d.Options[idx]
+		letter := optionLetter(idx + 1)
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseModal,
 			Data: &discordgo.InteractionResponseData{
 				CustomID: fmt.Sprintf("%s:%d:%s", wizMediaModalID, idx, d.token),
-				Title:    fmt.Sprintf("Option %d Emoji & Picture", idx+1),
+				Title:    fmt.Sprintf("Option %s Emoji & Picture", letter),
 				Components: []discordgo.MessageComponent{
 					discordgo.ActionsRow{
 						Components: []discordgo.MessageComponent{
@@ -825,7 +822,7 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 								CustomID:    "label",
 								Label:       "Option Text",
 								Style:       discordgo.TextInputShort,
-								Placeholder: fmt.Sprintf("Option %d text", idx+1),
+								Placeholder: fmt.Sprintf("Option %s text", letter),
 								Value:       opt.Label,
 								Required:    boolPtr(true),
 								MaxLength:   100,
@@ -946,18 +943,26 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 			m.updateWizardMessage(s, i, d)
 			return
 		}
-		if err := m.postTriviaRound(s, d); err != nil {
+		round, err := m.postTriviaRound(s, d)
+		if err != nil {
 			d.Notice = fmt.Sprintf("❌ Failed to post trivia round: %v", err)
 			m.updateWizardMessage(s, i, d)
 			return
 		}
 		m.dropDraft(d)
+		m.registerHostTracker(round.ID, i.Interaction)
+		initialRes := &database.TriviaRoundResults{
+			Round:            round,
+			TotalVoters:      0,
+			OptionVoteCounts: make(map[int64]int),
+			OptionVoters:     make(map[int64][]string),
+		}
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseUpdateMessage,
 			Data: &discordgo.InteractionResponseData{
-				Content:    "🚀 Trivia round posted!",
-				Embeds:     []*discordgo.MessageEmbed{},
-				Components: []discordgo.MessageComponent{},
+				Content:    "🚀 Trivia round posted! Live votes will update right here (only visible to you).",
+				Embeds:     []*discordgo.MessageEmbed{renderHostTrackerEmbed(initialRes)},
+				Components: renderHostTrackerComponents(round),
 			},
 		})
 		return
@@ -967,13 +972,14 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 func (m *Module) openOptionsModal(s *discordgo.Session, i *discordgo.InteractionCreate, d *triviaDraft, start, end int, customID, title string) {
 	var rows []discordgo.MessageComponent
 	for idx := start; idx < end; idx++ {
+		letter := optionLetter(idx + 1)
 		rows = append(rows, discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
 				discordgo.TextInput{
 					CustomID:    fmt.Sprintf("opt_%d", idx),
-					Label:       fmt.Sprintf("Option %d", idx+1),
+					Label:       fmt.Sprintf("Option %s", letter),
 					Style:       discordgo.TextInputShort,
-					Placeholder: fmt.Sprintf("Enter option %d...", idx+1),
+					Placeholder: fmt.Sprintf("Enter option %s...", letter),
 					Value:       d.Options[idx].Label,
 					Required:    boolPtr(true),
 					MaxLength:   100,
@@ -1021,7 +1027,7 @@ func (m *Module) handleWizardModalSubmit(s *discordgo.Session, i *discordgo.Inte
 				d.Options[idx].Label = label
 				d.Options[idx].Emoji = emoji
 				d.Options[idx].ImageURL = imgURL
-				d.Notice = fmt.Sprintf("✅ Updated Option %d.", idx+1)
+				d.Notice = fmt.Sprintf("✅ Updated Option %s.", optionLetter(idx+1))
 			}
 		}
 		m.updateWizardMessage(s, i, d)

@@ -14,7 +14,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) error {
+func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) (*database.TriviaRound, error) {
 	var endsAt *time.Time
 	dur := durationByKey(d.DurationKey)
 	if dur.Dur > 0 {
@@ -52,7 +52,7 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) error {
 		CreatedAt:   m.now(),
 	}, dbOpts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	msg, err := s.ChannelMessageSendComplex(d.ChannelID, &discordgo.MessageSend{
@@ -60,12 +60,14 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) error {
 		Components: renderOpenRoundComponents(round),
 	})
 	if err != nil {
-		return err
+		_, _ = m.db.CloseTriviaRound(round.ID, m.now())
+		return nil, err
 	}
 
 	if err := m.db.SetTriviaRoundMessageID(round.ID, msg.ID); err != nil {
-		return err
+		return nil, err
 	}
+	round.MessageID = msg.ID
 
 	// Schedule exact-time closure in memory (the 15s cron sweeper is the durable fallback).
 	if endsAt != nil {
@@ -80,7 +82,7 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) error {
 			}
 		})
 	}
-	return nil
+	return round, nil
 }
 
 // renderOpenRoundEmbeds builds the public embeds for an open round.
@@ -89,11 +91,7 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) error {
 func renderOpenRoundEmbeds(round *database.TriviaRound, totalVoters int) []*discordgo.MessageEmbed {
 	var sb strings.Builder
 	for _, opt := range round.Options {
-		emoji := opt.Emoji
-		if emoji == "" {
-			emoji = defaultOptionEmoji(opt.Position)
-		}
-		sb.WriteString(fmt.Sprintf("%s **%s**\n", emoji, opt.Label))
+		sb.WriteString(fmt.Sprintf("%s **%s**\n", formatOptionPrefix(opt.Position, opt.Emoji), opt.Label))
 	}
 
 	modeLine := "Single choice"
@@ -132,12 +130,12 @@ func renderOpenRoundEmbeds(round *database.TriviaRound, totalVoters int) []*disc
 		if opt.ImageURL == "" || len(embeds) >= 10 {
 			continue
 		}
-		emoji := opt.Emoji
-		if emoji == "" {
-			emoji = defaultOptionEmoji(opt.Position)
+		prefix := optionLetter(opt.Position) + "."
+		if strings.TrimSpace(opt.Emoji) != "" {
+			prefix += " " + strings.TrimSpace(opt.Emoji)
 		}
 		embeds = append(embeds, &discordgo.MessageEmbed{
-			Title: truncate(fmt.Sprintf("%s %s", emoji, opt.Label), 256),
+			Title: truncate(fmt.Sprintf("%s %s", prefix, opt.Label), 256),
 			Image: &discordgo.MessageEmbedImage{URL: opt.ImageURL},
 			Color: utils.Colors.Info(),
 		})
@@ -151,14 +149,10 @@ func renderOpenRoundComponents(round *database.TriviaRound) []discordgo.MessageC
 	if round.MultiSelect {
 		menuOpts := make([]discordgo.SelectMenuOption, 0, len(round.Options))
 		for _, opt := range round.Options {
-			ce := parseComponentEmoji(opt.Emoji)
-			if ce == nil {
-				ce = parseComponentEmoji(defaultOptionEmoji(opt.Position))
-			}
 			menuOpts = append(menuOpts, discordgo.SelectMenuOption{
-				Label: truncate(opt.Label, 100),
+				Label: truncate(fmt.Sprintf("%s. %s", optionLetter(opt.Position), opt.Label), 100),
 				Value: strconv.FormatInt(opt.ID, 10),
-				Emoji: ce,
+				Emoji: parseComponentEmoji(opt.Emoji),
 			})
 		}
 		minVal := 1
@@ -177,15 +171,11 @@ func renderOpenRoundComponents(round *database.TriviaRound) []discordgo.MessageC
 	} else {
 		var currentRow []discordgo.MessageComponent
 		for _, opt := range round.Options {
-			ce := parseComponentEmoji(opt.Emoji)
-			if ce == nil {
-				ce = parseComponentEmoji(defaultOptionEmoji(opt.Position))
-			}
 			btn := discordgo.Button{
-				Label:    truncate(opt.Label, 80),
+				Label:    optionLetter(opt.Position),
 				Style:    discordgo.PrimaryButton,
 				CustomID: fmt.Sprintf("trivia:vote:%d:%d", round.ID, opt.ID),
-				Emoji:    ce,
+				Emoji:    parseComponentEmoji(opt.Emoji),
 			}
 			currentRow = append(currentRow, btn)
 			if len(currentRow) == 5 {
@@ -206,6 +196,12 @@ func renderOpenRoundComponents(round *database.TriviaRound) []discordgo.MessageC
 				CustomID: fmt.Sprintf("trivia:end:%d", round.ID),
 				Emoji:    &discordgo.ComponentEmoji{Name: "🛑"},
 			},
+			discordgo.Button{
+				Label:    "Host Votes",
+				Style:    discordgo.SecondaryButton,
+				CustomID: fmt.Sprintf("trivia:hostview:%d", round.ID),
+				Emoji:    &discordgo.ComponentEmoji{Name: "👁️"},
+			},
 		},
 	})
 	return rows
@@ -215,11 +211,12 @@ func renderClosedRoundEmbeds(res *database.TriviaRoundResults) []*discordgo.Mess
 	round := res.Round
 	var sb strings.Builder
 
+	perOptVoterBudget := 260
+	if len(round.Options) > 0 {
+		perOptVoterBudget = max(80, 2600/len(round.Options))
+	}
+
 	for _, opt := range round.Options {
-		emoji := opt.Emoji
-		if emoji == "" {
-			emoji = defaultOptionEmoji(opt.Position)
-		}
 		votes := res.OptionVoteCounts[opt.ID]
 		pct := 0
 		if res.TotalVoters > 0 {
@@ -230,14 +227,15 @@ func renderClosedRoundEmbeds(res *database.TriviaRoundResults) []*discordgo.Mess
 		if opt.IsCorrect {
 			correctTag = " ✅"
 		}
-		sb.WriteString(fmt.Sprintf("%s **%s**%s\n%s `%d` (%d%%)\n", emoji, opt.Label, correctTag, bar, votes, pct))
+		votersStr := formatVoterMentions(res.OptionVoters[opt.ID], perOptVoterBudget)
+		sb.WriteString(fmt.Sprintf("%s **%s**%s\n%s `%d` (%d%%) — %s\n", formatOptionPrefix(opt.Position, opt.Emoji), opt.Label, correctTag, bar, votes, pct, votersStr))
 	}
 
 	sb.WriteString(fmt.Sprintf("\n**Final Voters:** %d • **Correct:** %d", res.TotalVoters, len(res.CorrectUserIDs)))
 
 	mainEmbed := &discordgo.MessageEmbed{
 		Title:       "🏁 Trivia Ended: " + truncate(round.Question, 235),
-		Description: sb.String(),
+		Description: truncate(sb.String(), 4096),
 		Color:       utils.Colors.Ok(),
 		Footer: &discordgo.MessageEmbedFooter{
 			Text: "Round closed",
@@ -247,6 +245,181 @@ func renderClosedRoundEmbeds(res *database.TriviaRoundResults) []*discordgo.Mess
 		mainEmbed.Image = &discordgo.MessageEmbedImage{URL: round.PhotoURL}
 	}
 	return []*discordgo.MessageEmbed{mainEmbed}
+}
+
+func renderHostTrackerEmbed(res *database.TriviaRoundResults) *discordgo.MessageEmbed {
+	round := res.Round
+	var sb strings.Builder
+
+	sb.WriteString(fmt.Sprintf("**Question:** %s\n", round.Question))
+	if round.Status == database.TriviaRoundStatusOpen {
+		sb.WriteString(fmt.Sprintf("**Status:** Open • **Total Voters:** %d\n\n", res.TotalVoters))
+	} else {
+		sb.WriteString(fmt.Sprintf("**Status:** Closed • **Final Voters:** %d • **Correct:** %d\n\n", res.TotalVoters, len(res.CorrectUserIDs)))
+	}
+
+	perOptVoterBudget := 260
+	if len(round.Options) > 0 {
+		perOptVoterBudget = max(80, 2400/len(round.Options))
+	}
+
+	for _, opt := range round.Options {
+		votes := res.OptionVoteCounts[opt.ID]
+		pct := 0
+		if res.TotalVoters > 0 {
+			pct = (votes * 100) / res.TotalVoters
+		}
+		bar := renderVoteBar(votes, res.TotalVoters)
+		correctTag := ""
+		if opt.IsCorrect {
+			correctTag = " ✅"
+		}
+		votersStr := formatVoterMentions(res.OptionVoters[opt.ID], perOptVoterBudget)
+		sb.WriteString(fmt.Sprintf("%s **%s**%s\n%s `%d` (%d%%) — %s\n", formatOptionPrefix(opt.Position, opt.Emoji), opt.Label, correctTag, bar, votes, pct, votersStr))
+	}
+
+	title := "👁️ Host Live Votes"
+	footer := "Only visible to you • Auto-updates as people vote (click Refresh if inactive >15m)"
+	color := utils.Colors.Info()
+	if round.Status != database.TriviaRoundStatusOpen {
+		title = "🏁 Host Vote Summary (Ended)"
+		footer = "Round closed"
+		color = utils.Colors.Ok()
+	}
+
+	return &discordgo.MessageEmbed{
+		Title:       title,
+		Description: truncate(sb.String(), 4096),
+		Color:       color,
+		Footer:      &discordgo.MessageEmbedFooter{Text: footer},
+	}
+}
+
+func renderHostTrackerComponents(round *database.TriviaRound) []discordgo.MessageComponent {
+	if round.Status != database.TriviaRoundStatusOpen {
+		return []discordgo.MessageComponent{}
+	}
+	return []discordgo.MessageComponent{
+		discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.Button{
+					Label:    "Refresh",
+					Style:    discordgo.SecondaryButton,
+					CustomID: fmt.Sprintf("trivia:hostrefresh:%d", round.ID),
+					Emoji:    &discordgo.ComponentEmoji{Name: "🔄"},
+				},
+				discordgo.Button{
+					Label:    "End Round",
+					Style:    discordgo.DangerButton,
+					CustomID: fmt.Sprintf("trivia:end:%d", round.ID),
+					Emoji:    &discordgo.ComponentEmoji{Name: "🛑"},
+				},
+			},
+		},
+	}
+}
+
+func (m *Module) registerHostTracker(roundID int64, ix *discordgo.Interaction) {
+	if ix == nil || ix.AppID == "" || ix.Token == "" {
+		return
+	}
+	m.trackerMu.Lock()
+	defer m.trackerMu.Unlock()
+	if m.hostTrackers == nil {
+		m.hostTrackers = make(map[int64]*hostVoteTracker)
+	}
+	// Discord interaction tokens remain valid for 15 minutes.
+	m.hostTrackers[roundID] = &hostVoteTracker{
+		AppID:     ix.AppID,
+		Token:     ix.Token,
+		ExpiresAt: m.now().Add(14*time.Minute + 30*time.Second),
+	}
+}
+
+func (m *Module) clearHostTracker(roundID int64) {
+	m.trackerMu.Lock()
+	defer m.trackerMu.Unlock()
+	delete(m.hostTrackers, roundID)
+}
+
+func (m *Module) refreshHostTracker(s *discordgo.Session, roundID int64, finalRes *database.TriviaRoundResults) {
+	if s == nil {
+		return
+	}
+	m.trackerMu.Lock()
+	tr := m.hostTrackers[roundID]
+	m.trackerMu.Unlock()
+	if tr == nil || !m.now().Before(tr.ExpiresAt) {
+		return
+	}
+
+	res := finalRes
+	if res == nil {
+		var err error
+		res, err = m.db.GetTriviaRoundResults(roundID)
+		if err != nil {
+			return
+		}
+	}
+
+	embeds := []*discordgo.MessageEmbed{renderHostTrackerEmbed(res)}
+	comps := renderHostTrackerComponents(res.Round)
+	content := "👁️ Live votes (only visible to you):"
+	if res.Round.Status != database.TriviaRoundStatusOpen {
+		content = "🏁 Trivia round ended — final breakdown:"
+	}
+	_, _ = s.InteractionResponseEdit(&discordgo.Interaction{
+		AppID: tr.AppID,
+		Token: tr.Token,
+	}, &discordgo.WebhookEdit{
+		Content:    &content,
+		Embeds:     &embeds,
+		Components: &comps,
+	})
+}
+
+func (m *Module) handleHostViewButton(s *discordgo.Session, i *discordgo.InteractionCreate, updateInPlace bool) {
+	parts := strings.Split(i.MessageComponentData().CustomID, ":")
+	if len(parts) != 3 {
+		m.respondEphemeral(s, i, "❌ Invalid host votes button.")
+		return
+	}
+	roundID, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		m.respondEphemeral(s, i, "❌ Invalid host votes button.")
+		return
+	}
+	res, err := m.db.GetTriviaRoundResults(roundID)
+	if err != nil {
+		m.respondEphemeral(s, i, "❌ Could not find that trivia round.")
+		return
+	}
+	if !m.canManageTrivia(i, res.Round.CreatorID) {
+		m.respondEphemeral(s, i, "❌ Only the host who started this round or a moderator can view live votes.")
+		return
+	}
+
+	if res.Round.Status == database.TriviaRoundStatusOpen {
+		m.registerHostTracker(roundID, i.Interaction)
+	}
+
+	respType := discordgo.InteractionResponseChannelMessageWithSource
+	if updateInPlace {
+		respType = discordgo.InteractionResponseUpdateMessage
+	}
+	content := "👁️ Live votes (only visible to you):"
+	if res.Round.Status != database.TriviaRoundStatusOpen {
+		content = "🏁 Trivia round ended — final breakdown:"
+	}
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: respType,
+		Data: &discordgo.InteractionResponseData{
+			Content:    content,
+			Embeds:     []*discordgo.MessageEmbed{renderHostTrackerEmbed(res)},
+			Components: renderHostTrackerComponents(res.Round),
+			Flags:      discordgo.MessageFlagsEphemeral,
+		},
+	})
 }
 
 func renderVoteBar(votes, total int) string {
@@ -336,11 +509,11 @@ func (m *Module) recordAndAckVote(s *discordgo.Session, i *discordgo.Interaction
 			m.respondEphemeral(s, i, "❌ Invalid option for this round.")
 			return
 		}
-		chosenLabels = append(chosenLabels, opt.Label)
+		chosenLabels = append(chosenLabels, fmt.Sprintf("**%s** (%s)", optionLetter(opt.Position), opt.Label))
 	}
 
 	correct := isVoteCorrect(round.Options, selectedIDs, round.MultiSelect)
-	totalVoters, err := m.db.RecordTriviaVote(roundID, userID, selectedIDs, correct)
+	_, err = m.db.RecordTriviaVote(roundID, userID, selectedIDs, correct)
 	if errors.Is(err, database.ErrTriviaAlreadyVoted) {
 		m.respondEphemeral(s, i, "🔒 Your answer is already locked in and can't be changed!")
 		return
@@ -354,18 +527,26 @@ func (m *Module) recordAndAckVote(s *discordgo.Session, i *discordgo.Interaction
 		return
 	}
 
-	m.respondEphemeral(s, i, fmt.Sprintf("🔒 Your answer is locked in: **%s**", strings.Join(chosenLabels, ", ")))
+	m.respondEphemeral(s, i, fmt.Sprintf("🔒 Your answer is locked in: %s", strings.Join(chosenLabels, ", ")))
 
-	// Refresh the public message with the updated total voter count (still hiding per-option counts).
-	if round.MessageID != "" {
-		embeds := renderOpenRoundEmbeds(round, totalVoters)
-		comps := renderOpenRoundComponents(round)
-		_, _ = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
-			Channel:    round.ChannelID,
-			ID:         round.MessageID,
-			Embeds:     &embeds,
-			Components: &comps,
-		})
+	// Serialize public message updates & host tracker refresh against round finalization.
+	rmu := m.roundMutex(roundID)
+	rmu.Lock()
+	defer rmu.Unlock()
+
+	latest, err := m.db.GetTriviaRound(roundID)
+	if err == nil && latest.Status == database.TriviaRoundStatusOpen && latest.MessageID != "" {
+		if latestCount, countErr := m.db.CountTriviaVoters(roundID); countErr == nil {
+			embeds := renderOpenRoundEmbeds(latest, latestCount)
+			comps := renderOpenRoundComponents(latest)
+			_, _ = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+				Channel:    latest.ChannelID,
+				ID:         latest.MessageID,
+				Embeds:     &embeds,
+				Components: &comps,
+			})
+		}
+		m.refreshHostTracker(s, roundID, nil)
 	}
 }
 
@@ -415,6 +596,10 @@ func (m *Module) handleEndRoundButton(s *discordgo.Session, i *discordgo.Interac
 // finalizeRound atomically closes a round, updates the round message with the reveal
 // and vote counts, and posts a channel announcement pinging everyone who got it right.
 func (m *Module) finalizeRound(s *discordgo.Session, roundID int64) error {
+	rmu := m.roundMutex(roundID)
+	rmu.Lock()
+	defer rmu.Unlock()
+
 	res, err := m.db.CloseTriviaRound(roundID, m.now())
 	if err != nil {
 		return err
@@ -432,6 +617,9 @@ func (m *Module) finalizeRound(s *discordgo.Session, roundID int64) error {
 		})
 	}
 
+	m.refreshHostTracker(s, roundID, res)
+	m.clearHostTracker(roundID)
+
 	announcement := m.buildRevealAnnouncement(res)
 	_, err = s.ChannelMessageSendComplex(round.ChannelID, &discordgo.MessageSend{
 		Content: announcement,
@@ -446,16 +634,26 @@ func (m *Module) buildRevealAnnouncement(res *database.TriviaRoundResults) strin
 	var correctLabels []string
 	for _, opt := range res.Round.Options {
 		if opt.IsCorrect {
-			emoji := opt.Emoji
-			if emoji == "" {
-				emoji = defaultOptionEmoji(opt.Position)
-			}
-			correctLabels = append(correctLabels, fmt.Sprintf("%s **%s**", emoji, opt.Label))
+			correctLabels = append(correctLabels, fmt.Sprintf("%s **%s**", formatOptionPrefix(opt.Position, opt.Emoji), opt.Label))
 		}
 	}
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("🏁 **Trivia Round Ended!**\n**Question:** %s\n**Correct Answer(s):** %s\n", res.Round.Question, strings.Join(correctLabels, ", ")))
+
+	sb.WriteString("\n**Votes:**\n")
+	perOptBudget := 160
+	if len(res.Round.Options) > 0 {
+		perOptBudget = max(60, 700/len(res.Round.Options))
+	}
+	for _, opt := range res.Round.Options {
+		correctTag := ""
+		if opt.IsCorrect {
+			correctTag = " ✅"
+		}
+		voters := res.OptionVoters[opt.ID]
+		sb.WriteString(fmt.Sprintf("%s %s%s (`%d`): %s\n", formatOptionPrefix(opt.Position, opt.Emoji), opt.Label, correctTag, len(voters), formatVoterMentions(voters, perOptBudget)))
+	}
 
 	if len(res.CorrectUserIDs) == 0 {
 		sb.WriteString("\nNobody got it right this round!")
@@ -489,7 +687,7 @@ func (m *Module) buildRevealAnnouncement(res *database.TriviaRoundResults) strin
 			}
 		}
 	}
-	return sb.String()
+	return truncate(sb.String(), 2000)
 }
 
 // --- Team Lobby UI & Handlers ---

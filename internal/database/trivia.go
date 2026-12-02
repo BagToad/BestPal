@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS trivia_games (
 );
 
 CREATE INDEX IF NOT EXISTS idx_trivia_games_channel_status ON trivia_games(channel_id, status);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_trivia_games_active_host ON trivia_games(channel_id, creator_id) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_trivia_games_channel_creator_status ON trivia_games(channel_id, creator_id, status);
 
 CREATE TABLE IF NOT EXISTS trivia_teams (
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,6 +154,10 @@ func (db *DB) migrateTrivia() error {
 			return fmt.Errorf("add name column to trivia_games: %w", err)
 		}
 	}
+	// Allow a single host to run multiple active team games in the same channel.
+	if _, err := db.conn.Exec(`DROP INDEX IF EXISTS idx_trivia_games_active_host`); err != nil {
+		return fmt.Errorf("drop legacy unique trivia game index: %w", err)
+	}
 	return nil
 }
 
@@ -175,6 +179,7 @@ type TriviaRound struct {
 	MessageID   string
 	CreatorID   string
 	GameID      *int64
+	GameName    string
 	Question    string
 	PhotoURL    string
 	MultiSelect bool
@@ -301,10 +306,11 @@ func (db *DB) GetTriviaRound(roundID int64) (*TriviaRound, error) {
 	var createdAt int64
 
 	err := db.conn.QueryRow(`
-		SELECT id, guild_id, channel_id, message_id, creator_id, game_id, question, photo_url, multi_select, status, ends_at, created_at, closed_at
-		FROM trivia_rounds
-		WHERE id = ?
-	`, roundID).Scan(&r.ID, &r.GuildID, &r.ChannelID, &r.MessageID, &r.CreatorID, &gameID, &r.Question, &r.PhotoURL, &r.MultiSelect, &r.Status, &endsAt, &createdAt, &closedAt)
+		SELECT r.id, r.guild_id, r.channel_id, r.message_id, r.creator_id, r.game_id, COALESCE(g.name, ''), r.question, r.photo_url, r.multi_select, r.status, r.ends_at, r.created_at, r.closed_at
+		FROM trivia_rounds r
+		LEFT JOIN trivia_games g ON g.id = r.game_id
+		WHERE r.id = ?
+	`, roundID).Scan(&r.ID, &r.GuildID, &r.ChannelID, &r.MessageID, &r.CreatorID, &gameID, &r.GameName, &r.Question, &r.PhotoURL, &r.MultiSelect, &r.Status, &endsAt, &createdAt, &closedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTriviaRoundNotFound
 	}
@@ -697,6 +703,37 @@ func (db *DB) GetActiveTriviaGameByCreator(channelID, creatorID string) (*Trivia
 		g.EndedAt = &t
 	}
 	return &g, nil
+}
+
+// ListActiveTriviaGamesByCreator returns all active team games hosted by creatorID in a channel, newest first.
+func (db *DB) ListActiveTriviaGamesByCreator(channelID, creatorID string) ([]TriviaGame, error) {
+	rows, err := db.conn.Query(`
+		SELECT id, guild_id, channel_id, creator_id, name, lobby_message_id, status, created_at, ended_at
+		FROM trivia_games
+		WHERE channel_id = ? AND creator_id = ? AND status = ?
+		ORDER BY id DESC
+	`, channelID, creatorID, TriviaGameStatusActive)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var games []TriviaGame
+	for rows.Next() {
+		var g TriviaGame
+		var createdAt int64
+		var endedAt sql.NullInt64
+		if err := rows.Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.Name, &g.LobbyMessageID, &g.Status, &createdAt, &endedAt); err != nil {
+			return nil, err
+		}
+		g.CreatedAt = time.Unix(createdAt, 0).UTC()
+		if endedAt.Valid {
+			t := time.Unix(endedAt.Int64, 0).UTC()
+			g.EndedAt = &t
+		}
+		games = append(games, g)
+	}
+	return games, rows.Err()
 }
 
 // ListActiveTriviaGamesByChannel returns all active team games in a channel, newest first.

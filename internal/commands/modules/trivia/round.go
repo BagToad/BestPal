@@ -23,9 +23,11 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) (*databas
 	}
 
 	var gameID *int64
+	var gameName string
 	if d.TeamMode && d.ActiveGame != nil {
 		id := d.ActiveGame.ID
 		gameID = &id
+		gameName = strings.TrimSpace(d.ActiveGame.Name)
 	}
 
 	dbOpts := make([]database.TriviaOption, 0, d.OptionCount)
@@ -45,6 +47,7 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) (*databas
 		ChannelID:   d.ChannelID,
 		CreatorID:   d.CreatorID,
 		GameID:      gameID,
+		GameName:    gameName,
 		Question:    strings.TrimSpace(d.Question),
 		PhotoURL:    strings.TrimSpace(d.PhotoURL),
 		MultiSelect: d.MultiSelect,
@@ -109,7 +112,11 @@ func renderOpenRoundEmbeds(round *database.TriviaRound, totalVoters int) []*disc
 
 	sb.WriteString(fmt.Sprintf("\n**Mode:** %s\n**Ends:** %s\n**Votes:** %d %s", modeLine, endsLine, totalVoters, voterWord))
 	if round.GameID != nil {
-		sb.WriteString("\n**Team Game:** Active (correct answers earn points for your team)")
+		if gLabel := roundGameLabel(round); gLabel != "" {
+			sb.WriteString(fmt.Sprintf("\n**Game:** %s (correct answers earn points for your team)", gLabel))
+		} else {
+			sb.WriteString("\n**Team Game:** Active (correct answers earn points for your team)")
+		}
 	}
 
 	mainEmbed := &discordgo.MessageEmbed{
@@ -119,6 +126,11 @@ func renderOpenRoundEmbeds(round *database.TriviaRound, totalVoters int) []*disc
 		Footer: &discordgo.MessageEmbedFooter{
 			Text: "Once you vote, your answer is locked in • Results stay hidden until the round ends",
 		},
+	}
+	if round.GameID != nil {
+		if gLabel := roundGameLabel(round); gLabel != "" {
+			mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: "🏆 " + truncate(gLabel, 240)}
+		}
 	}
 	if round.PhotoURL != "" {
 		mainEmbed.Image = &discordgo.MessageEmbedImage{URL: round.PhotoURL}
@@ -241,16 +253,34 @@ func renderClosedRoundEmbeds(res *database.TriviaRoundResults) []*discordgo.Mess
 			Text: "Round closed",
 		},
 	}
+	if round.GameID != nil {
+		if gLabel := roundGameLabel(round); gLabel != "" {
+			mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: "🏆 " + truncate(gLabel, 240)}
+		}
+	}
 	if round.PhotoURL != "" {
 		mainEmbed.Image = &discordgo.MessageEmbedImage{URL: round.PhotoURL}
 	}
 	return []*discordgo.MessageEmbed{mainEmbed}
 }
 
+func roundGameLabel(round *database.TriviaRound) string {
+	if round == nil || round.GameID == nil {
+		return ""
+	}
+	if name := strings.TrimSpace(round.GameName); name != "" {
+		return name
+	}
+	return fmt.Sprintf("Game #%d", *round.GameID)
+}
+
 func renderHostTrackerEmbed(res *database.TriviaRoundResults) *discordgo.MessageEmbed {
 	round := res.Round
 	var sb strings.Builder
 
+	if gLabel := roundGameLabel(round); gLabel != "" {
+		sb.WriteString(fmt.Sprintf("**Game:** %s\n", gLabel))
+	}
 	sb.WriteString(fmt.Sprintf("**Question:** %s\n", round.Question))
 	if round.Status == database.TriviaRoundStatusOpen {
 		sb.WriteString(fmt.Sprintf("**Status:** Open • **Total Voters:** %d\n\n", res.TotalVoters))
@@ -639,7 +669,11 @@ func (m *Module) buildRevealAnnouncement(res *database.TriviaRoundResults) strin
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("🏁 **Trivia Round Ended!**\n**Question:** %s\n**Correct Answer(s):** %s\n", res.Round.Question, strings.Join(correctLabels, ", ")))
+	if gLabel := roundGameLabel(res.Round); gLabel != "" {
+		sb.WriteString(fmt.Sprintf("🏁 **Trivia Round Ended — %s!**\n**Question:** %s\n**Correct Answer(s):** %s\n", gLabel, res.Round.Question, strings.Join(correctLabels, ", ")))
+	} else {
+		sb.WriteString(fmt.Sprintf("🏁 **Trivia Round Ended!**\n**Question:** %s\n**Correct Answer(s):** %s\n", res.Round.Question, strings.Join(correctLabels, ", ")))
+	}
 
 	sb.WriteString("\n**Votes:**\n")
 	perOptBudget := 160

@@ -64,8 +64,11 @@ func TestParseComponentEmoji(t *testing.T) {
 
 func TestOpenRoundHidesCountsAndCorrectAnswers(t *testing.T) {
 	ends := time.Unix(1800000000, 0).UTC()
+	gid := int64(9)
 	round := &database.TriviaRound{
 		ID:        42,
+		GameID:    &gid,
+		GameName:  "Pokemon Trivia",
 		Question:  "Best starter?",
 		PhotoURL:  "https://example.com/q.png",
 		EndsAt:    &ends,
@@ -79,6 +82,9 @@ func TestOpenRoundHidesCountsAndCorrectAnswers(t *testing.T) {
 	embeds := renderOpenRoundEmbeds(round, 7)
 	if len(embeds) != 2 {
 		t.Fatalf("expected 2 embeds (main + 1 option pic), got %d", len(embeds))
+	}
+	if embeds[0].Author == nil || !strings.Contains(embeds[0].Author.Name, "Pokemon Trivia") {
+		t.Fatalf("expected game title label on open round embed author, got %+v", embeds[0].Author)
 	}
 	mainDesc := embeds[0].Description
 	if !strings.Contains(mainDesc, "7 people have voted") {

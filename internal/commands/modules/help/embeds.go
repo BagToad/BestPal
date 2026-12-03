@@ -112,6 +112,11 @@ func helpCommandsEmbed() *discordgo.MessageEmbed {
 				Inline: false,
 			},
 			{
+				Name:   "/gamepass",
+				Value:  "Xbox & PC Game Pass updates\n• `/gamepass run` - preview or post a digest filtered by list, date range, platforms, co-op/multiplayer, tier, genre, cloud, or market\n• `/gamepass status` - view schedule, next run, and seen counts\n• `/gamepass seed` - seed or clear the tracked baseline",
+				Inline: false,
+			},
+			{
 				Name:   "🚀 Admin Commands:",
 				Inline: false,
 			},

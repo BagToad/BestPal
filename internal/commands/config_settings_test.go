@@ -7,6 +7,7 @@ import (
 	"gamerpal/internal/commands/modules/agentadapter"
 	"gamerpal/internal/commands/modules/eventfeed"
 	"gamerpal/internal/commands/modules/fun"
+	"gamerpal/internal/commands/modules/gamepass"
 	"gamerpal/internal/commands/modules/intro"
 	"gamerpal/internal/commands/modules/lfg"
 	nineteeneightyfour "gamerpal/internal/commands/modules/nineteeneightyfour"
@@ -40,6 +41,7 @@ func realProviderHandler() *ModuleHandler {
 			"slidepuzzle":  &slidepuzzle.Module{},
 			"squads":       &squads.Module{},
 			"advent":       &advent.Module{},
+			"gamepass":     &gamepass.Module{},
 		},
 	}
 }
@@ -133,6 +135,17 @@ func TestCollectConfigSettingsCoversAllKeys(t *testing.T) {
 		config.KeyAdventItemsPerDoor,
 		config.KeyAdventPostTradeHours,
 		config.KeyAdventCollectionName,
+		config.KeyGamePassEnabled,
+		config.KeyGamePassChannelID,
+		config.KeyGamePassSchedule,
+		config.KeyGamePassTimezone,
+		config.KeyGamePassPlatforms,
+		config.KeyGamePassIncludeComingSoon,
+		config.KeyGamePassIncludeLeavingSoon,
+		config.KeyGamePassMarket,
+		config.KeyGamePassLanguage,
+		config.KeyGamePassMultiplayerOnly,
+		config.KeyGamePassMaxItems,
 	}
 
 	require.Len(t, reg.All(), len(expected), "registry size should equal the number of declared keys (no dupes, none missing)")

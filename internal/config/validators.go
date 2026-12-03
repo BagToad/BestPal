@@ -2,9 +2,12 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/robfig/cron/v3"
 )
 
 // Reusable validators for setting descriptors and the panel write path. They
@@ -74,6 +77,52 @@ func ValidateCollectionName(s string) error {
 	}
 	if len([]rune(s)) > AdventMaxCollectionLen {
 		return fmt.Errorf("must be at most %d characters", AdventMaxCollectionLen)
+	}
+	return nil
+}
+
+// GamePassMinScheduleGap prevents misconfigured cron expressions from polling
+// upstream endpoints every minute.
+const GamePassMinScheduleGap = 15 * time.Minute
+
+// ValidateCron accepts a standard 5-field cron expression or descriptor
+// (e.g. "0 17 * * 2", "@daily", "@weekly") that runs no more often than every
+// 15 minutes.
+func ValidateCron(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return fmt.Errorf("must be a cron expression like 0 17 * * 2 or @weekly")
+	}
+	sched, err := cron.ParseStandard(s)
+	if err != nil {
+		return fmt.Errorf("must be a 5-field cron expression like 0 17 * * 2 or @weekly")
+	}
+	ref := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	n1 := sched.Next(ref)
+	n2 := sched.Next(n1)
+	if !n1.IsZero() && !n2.IsZero() && n2.Sub(n1) < GamePassMinScheduleGap {
+		return fmt.Errorf("must run at most once every %s", GamePassMinScheduleGap)
+	}
+	return nil
+}
+
+var (
+	marketRe = regexp.MustCompile(`^[A-Za-z]{2}$`)
+	localeRe = regexp.MustCompile(`^[A-Za-z]{2,3}-[A-Za-z0-9]{2,4}$`)
+)
+
+// ValidateMarket accepts a 2-letter Xbox Store market code (e.g. US, GB, CA).
+func ValidateMarket(s string) error {
+	if !marketRe.MatchString(strings.TrimSpace(s)) {
+		return fmt.Errorf("must be a 2-letter country code like US, GB, or CA")
+	}
+	return nil
+}
+
+// ValidateLocale accepts an Xbox Store language locale (e.g. en-us, en-gb).
+func ValidateLocale(s string) error {
+	if !localeRe.MatchString(strings.TrimSpace(s)) {
+		return fmt.Errorf("must be a locale like en-us or en-gb")
 	}
 	return nil
 }

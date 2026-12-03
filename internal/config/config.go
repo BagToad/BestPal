@@ -245,6 +245,18 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("advent_items_per_door", AdventDefaultItemsPerDoor)
 	v.SetDefault("advent_post_trade_hours", AdventDefaultPostTradeHours)
 	v.SetDefault("advent_collection_name", AdventDefaultCollection)
+
+	// game pass feed defaults
+	v.SetDefault("gamepass_enabled", false)
+	v.SetDefault("gamepass_schedule", GamePassDefaultSchedule)
+	v.SetDefault("gamepass_timezone", GamePassDefaultTimezone)
+	v.SetDefault("gamepass_platforms", GamePassPlatformsBoth)
+	v.SetDefault("gamepass_include_coming_soon", true)
+	v.SetDefault("gamepass_include_leaving_soon", true)
+	v.SetDefault("gamepass_market", GamePassDefaultMarket)
+	v.SetDefault("gamepass_language", GamePassDefaultLanguage)
+	v.SetDefault("gamepass_multiplayer_only", false)
+	v.SetDefault("gamepass_max_items", GamePassDefaultMaxItems)
 }
 
 // validateConfig validates that all required configuration fields are present

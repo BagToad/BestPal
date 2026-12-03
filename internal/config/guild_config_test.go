@@ -162,3 +162,61 @@ var errFakeStore = &storeError{"boom"}
 type storeError struct{ msg string }
 
 func (e *storeError) Error() string { return e.msg }
+
+func TestGamePassValidatorsAndDefaults(t *testing.T) {
+	require.NoError(t, ValidateCron("0 17 * * 2"))
+	require.NoError(t, ValidateCron("*/15 * * * *"))
+	require.NoError(t, ValidateCron("@weekly"))
+	require.Error(t, ValidateCron(""))
+	require.Error(t, ValidateCron("not a cron"))
+	require.Error(t, ValidateCron("* * * * *"), "sub-15m cadence should be rejected")
+	require.Error(t, ValidateCron("*/5 * * * *"), "sub-15m cadence should be rejected")
+
+	require.NoError(t, ValidateMarket("US"))
+	require.NoError(t, ValidateMarket("gb"))
+	require.Error(t, ValidateMarket("USA"))
+	require.Error(t, ValidateMarket("12"))
+
+	require.NoError(t, ValidateLocale("en-us"))
+	require.NoError(t, ValidateLocale("es-419"))
+	require.Error(t, ValidateLocale("english"))
+
+	cfg := NewMockConfig(map[string]any{"gamerpals_server_id": "G1"})
+	store := newFakeStore()
+	cfg.SetGuildStore(store)
+	gc := cfg.ForGuild("G1")
+
+	require.False(t, gc.GetGamePassEnabled())
+	require.Equal(t, GamePassDefaultSchedule, gc.GetGamePassSchedule())
+	require.Equal(t, time.UTC, gc.GetGamePassLocation())
+	require.Equal(t, GamePassPlatformsBoth, gc.GetGamePassPlatforms())
+	require.Equal(t, GamePassDefaultMarket, gc.GetGamePassMarket())
+	require.Equal(t, GamePassDefaultLanguage, gc.GetGamePassLanguage())
+	require.Equal(t, GamePassDefaultMaxItems, gc.GetGamePassMaxItems())
+
+	// Valid overrides normalize case and apply immediately.
+	require.NoError(t, gc.SetOverride(KeyGamePassSchedule, "0 14 * * *", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGamePassTimezone, "America/Chicago", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGamePassMarket, "gb", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGamePassLanguage, "EN-GB", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGamePassPlatforms, "pc", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGamePassMaxItems, "25", "U1"))
+
+	require.Equal(t, "0 14 * * *", gc.GetGamePassSchedule())
+	require.Equal(t, "America/Chicago", gc.GetGamePassTimezone())
+	require.Equal(t, "GB", gc.GetGamePassMarket())
+	require.Equal(t, "en-gb", gc.GetGamePassLanguage())
+	require.Equal(t, GamePassPlatformsPC, gc.GetGamePassPlatforms())
+	require.Equal(t, 25, gc.GetGamePassMaxItems())
+
+	// Invalid overrides fall back to safe defaults.
+	require.NoError(t, gc.SetOverride(KeyGamePassSchedule, "* * * * *", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGamePassTimezone, "Mars/Phobos", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGamePassMarket, "NOPE", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGamePassMaxItems, "999", "U1"))
+
+	require.Equal(t, GamePassDefaultSchedule, gc.GetGamePassSchedule())
+	require.Equal(t, time.UTC, gc.GetGamePassLocation())
+	require.Equal(t, GamePassDefaultMarket, gc.GetGamePassMarket())
+	require.Equal(t, GamePassDefaultMaxItems, gc.GetGamePassMaxItems())
+}

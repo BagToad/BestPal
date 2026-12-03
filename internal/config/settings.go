@@ -110,6 +110,18 @@ const (
 	KeySquadsPlatformPSRoleID     = "squads_platform_ps_role_id"
 	KeySquadsPlatformSwitchRoleID = "squads_platform_switch_role_id"
 	KeySquadsPlatformMobileRoleID = "squads_platform_mobile_role_id"
+
+	KeyGamePassEnabled            = "gamepass_enabled"
+	KeyGamePassChannelID          = "gamepass_channel_id"
+	KeyGamePassSchedule           = "gamepass_schedule"
+	KeyGamePassTimezone           = "gamepass_timezone"
+	KeyGamePassPlatforms          = "gamepass_platforms"
+	KeyGamePassIncludeComingSoon  = "gamepass_include_coming_soon"
+	KeyGamePassIncludeLeavingSoon = "gamepass_include_leaving_soon"
+	KeyGamePassMarket             = "gamepass_market"
+	KeyGamePassLanguage           = "gamepass_language"
+	KeyGamePassMultiplayerOnly    = "gamepass_multiplayer_only"
+	KeyGamePassMaxItems           = "gamepass_max_items"
 )
 
 // Kind is the value type of a setting. The config panel maps each Kind onto the
@@ -145,6 +157,7 @@ const (
 	CategoryAdvent       Category = "Advent Calendar"
 	CategorySlidePuzzle  Category = "Slide Puzzle"
 	CategorySquads       Category = "Squads"
+	CategoryGamePass     Category = "Game Pass"
 	CategoryMisc         Category = "Moderation & Misc"
 )
 
@@ -161,6 +174,7 @@ var categoryOrder = []Category{
 	CategoryAdvent,
 	CategorySlidePuzzle,
 	CategorySquads,
+	CategoryGamePass,
 	CategoryMisc,
 }
 

@@ -764,6 +764,125 @@ func (gc *GuildConfig) GetSquadRoles(keys []string) map[string]string {
 	return out
 }
 
+// Game Pass
+// -----
+
+// Game Pass platform filter modes and defaults.
+const (
+	GamePassPlatformsBoth    = "both"
+	GamePassPlatformsPC      = "pc"
+	GamePassPlatformsConsole = "console"
+
+	GamePassDefaultSchedule = "0 17 * * 2"
+	GamePassDefaultTimezone = "UTC"
+	GamePassDefaultMarket   = "US"
+	GamePassDefaultLanguage = "en-us"
+	GamePassDefaultMaxItems = 15
+	GamePassMinMaxItems     = 1
+	GamePassMaxMaxItems     = 50
+)
+
+// GetGamePassEnabled reports whether scheduled Game Pass digest posts are on.
+func (gc *GuildConfig) GetGamePassEnabled() bool {
+	return gc.resolveBool(KeyGamePassEnabled)
+}
+
+// GetGamePassChannelID returns the channel scheduled Game Pass digests post to.
+func (gc *GuildConfig) GetGamePassChannelID() string {
+	return gc.resolveString(KeyGamePassChannelID)
+}
+
+// GetGamePassSchedule returns the cron expression controlling scheduled runs.
+// Invalid or empty values fall back to GamePassDefaultSchedule.
+func (gc *GuildConfig) GetGamePassSchedule() string {
+	v := strings.TrimSpace(gc.resolveString(KeyGamePassSchedule))
+	if ValidateCron(v) == nil {
+		return v
+	}
+	return GamePassDefaultSchedule
+}
+
+// GetGamePassLocation returns the timezone the Game Pass schedule evaluates in.
+// Invalid zones fall back to UTC.
+func (gc *GuildConfig) GetGamePassLocation() *time.Location {
+	tz := strings.TrimSpace(gc.resolveString(KeyGamePassTimezone))
+	if tz == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// GetGamePassTimezone returns the configured IANA timezone name, falling back
+// to UTC when empty or invalid.
+func (gc *GuildConfig) GetGamePassTimezone() string {
+	tz := strings.TrimSpace(gc.resolveString(KeyGamePassTimezone))
+	if tz != "" {
+		if _, err := time.LoadLocation(tz); err == nil {
+			return tz
+		}
+	}
+	return GamePassDefaultTimezone
+}
+
+// GetGamePassPlatforms returns "both", "pc", or "console" (default "both").
+func (gc *GuildConfig) GetGamePassPlatforms() string {
+	switch strings.ToLower(strings.TrimSpace(gc.resolveString(KeyGamePassPlatforms))) {
+	case GamePassPlatformsPC:
+		return GamePassPlatformsPC
+	case GamePassPlatformsConsole:
+		return GamePassPlatformsConsole
+	default:
+		return GamePassPlatformsBoth
+	}
+}
+
+// GetGamePassIncludeComingSoon reports whether scheduled digests include Coming Soon.
+func (gc *GuildConfig) GetGamePassIncludeComingSoon() bool {
+	return gc.resolveBool(KeyGamePassIncludeComingSoon)
+}
+
+// GetGamePassIncludeLeavingSoon reports whether scheduled digests include Leaving Soon.
+func (gc *GuildConfig) GetGamePassIncludeLeavingSoon() bool {
+	return gc.resolveBool(KeyGamePassIncludeLeavingSoon)
+}
+
+// GetGamePassMarket returns the uppercased 2-letter Xbox Store market code.
+func (gc *GuildConfig) GetGamePassMarket() string {
+	v := strings.TrimSpace(gc.resolveString(KeyGamePassMarket))
+	if ValidateMarket(v) == nil {
+		return strings.ToUpper(v)
+	}
+	return GamePassDefaultMarket
+}
+
+// GetGamePassLanguage returns the lowercased Xbox Store language locale.
+func (gc *GuildConfig) GetGamePassLanguage() string {
+	v := strings.TrimSpace(gc.resolveString(KeyGamePassLanguage))
+	if ValidateLocale(v) == nil {
+		return strings.ToLower(v)
+	}
+	return GamePassDefaultLanguage
+}
+
+// GetGamePassMultiplayerOnly reports whether scheduled digests only include
+// multiplayer/co-op titles.
+func (gc *GuildConfig) GetGamePassMultiplayerOnly() bool {
+	return gc.resolveBool(KeyGamePassMultiplayerOnly)
+}
+
+// GetGamePassMaxItems returns the maximum games shown per digest section.
+func (gc *GuildConfig) GetGamePassMaxItems() int {
+	n, ok := gc.resolveInt(KeyGamePassMaxItems)
+	if !ok || n < GamePassMinMaxItems || n > GamePassMaxMaxItems {
+		return GamePassDefaultMaxItems
+	}
+	return n
+}
+
 // splitTrimCSV splits a comma-separated string, trimming entries and dropping
 // empties. Returns nil when nothing remains.
 func splitTrimCSV(s string) []string {

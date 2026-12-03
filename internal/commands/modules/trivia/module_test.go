@@ -188,6 +188,29 @@ func TestClosedRoundRevealsAnswersCountsAndVoters(t *testing.T) {
 	}
 }
 
+func TestEndedTeamGamePingsPlayersAndKeepsTrophyOnlyThere(t *testing.T) {
+	game := &database.TriviaGame{ID: 7, Name: "Pokemon Trivia"}
+	teams := []database.TriviaTeam{
+		{ID: 1, Name: "Red", Emoji: "🔴", Score: 4, MemberIDs: []string{"u1", "u2"}},
+		{ID: 2, Name: "Blue", Emoji: "🔵", Score: 2, MemberIDs: []string{"u3"}},
+	}
+
+	embed := buildEndedTeamGameEmbed(game, teams)
+	if !strings.Contains(embed.Title, "🏆 Team Trivia Ended: Pokemon Trivia") {
+		t.Fatalf("expected trophy on ended game title, got %q", embed.Title)
+	}
+	for _, want := range []string{"<@u1>", "<@u2>", "<@u3>"} {
+		if !strings.Contains(embed.Description, want) {
+			t.Fatalf("ended embed should mention %s:\n%s", want, embed.Description)
+		}
+	}
+
+	ping := buildEndedTeamGamePingContent(teams)
+	if ping != "<@u1> <@u2> <@u3>" {
+		t.Fatalf("expected ping content with all team players, got %q", ping)
+	}
+}
+
 func TestCanManageTriviaPermissions(t *testing.T) {
 	m := New(&types.Dependencies{})
 

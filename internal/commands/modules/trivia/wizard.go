@@ -479,7 +479,7 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 					Value:       strconv.FormatInt(g.ID, 10),
 					Description: fmt.Sprintf("Active game #%d", g.ID),
 					Default:     selected,
-					Emoji:       &discordgo.ComponentEmoji{Name: "🏆"},
+					Emoji:       &discordgo.ComponentEmoji{Name: "👥"},
 				})
 			}
 			gameOpts = append(gameOpts, discordgo.SelectMenuOption{

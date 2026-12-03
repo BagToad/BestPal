@@ -129,11 +129,7 @@ func renderOpenRoundEmbeds(round *database.TriviaRound, totalVoters int) []*disc
 		},
 	}
 	if gLabel := roundGameLabel(round); gLabel != "" {
-		prefix := "🏷️ "
-		if round.GameID != nil {
-			prefix = "🏆 "
-		}
-		mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: prefix + truncate(gLabel, 240)}
+		mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: "🏷️ " + truncate(gLabel, 240)}
 	}
 	if round.PhotoURL != "" {
 		mainEmbed.Image = &discordgo.MessageEmbedImage{URL: round.PhotoURL}
@@ -257,11 +253,7 @@ func renderClosedRoundEmbeds(res *database.TriviaRoundResults) []*discordgo.Mess
 		},
 	}
 	if gLabel := roundGameLabel(round); gLabel != "" {
-		prefix := "🏷️ "
-		if round.GameID != nil {
-			prefix = "🏆 "
-		}
-		mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: prefix + truncate(gLabel, 240)}
+		mainEmbed.Author = &discordgo.MessageEmbedAuthor{Name: "🏷️ " + truncate(gLabel, 240)}
 	}
 	if round.PhotoURL != "" {
 		mainEmbed.Image = &discordgo.MessageEmbedImage{URL: round.PhotoURL}
@@ -718,9 +710,9 @@ func (m *Module) buildRevealAnnouncement(res *database.TriviaRoundResults) strin
 				}
 				return teams[i].ID < teams[j].ID
 			})
-			standingsHeader := "**🏆 Team Standings:**"
+			standingsHeader := "**Team Standings:**"
 			if g, gErr := m.db.GetTriviaGame(*res.Round.GameID); gErr == nil && g != nil && strings.TrimSpace(g.Name) != "" {
-				standingsHeader = fmt.Sprintf("**🏆 Team Standings (%s):**", g.Name)
+				standingsHeader = fmt.Sprintf("**Team Standings (%s):**", g.Name)
 			}
 			sb.WriteString("\n\n" + standingsHeader + "\n")
 			for idx, t := range teams {
@@ -891,6 +883,13 @@ func buildEndedTeamGameEmbed(game *database.TriviaGame, finalTeams []database.Tr
 			medal = "🥉"
 		}
 		sb.WriteString(fmt.Sprintf("%s %s**%s** — **%d** pts (%d players)\n", medal, prefix, t.Name, t.Score, len(t.MemberIDs)))
+		if len(t.MemberIDs) > 0 {
+			mentions := make([]string, 0, len(t.MemberIDs))
+			for _, uid := range t.MemberIDs {
+				mentions = append(mentions, fmt.Sprintf("<@%s>", uid))
+			}
+			sb.WriteString(fmt.Sprintf("   %s\n", strings.Join(mentions, " ")))
+		}
 	}
 
 	title := "🏆 Team Trivia Game Ended!"
@@ -899,9 +898,30 @@ func buildEndedTeamGameEmbed(game *database.TriviaGame, finalTeams []database.Tr
 	}
 	return &discordgo.MessageEmbed{
 		Title:       title,
-		Description: sb.String(),
+		Description: truncate(sb.String(), 4096),
 		Color:       utils.Colors.Ok(),
 	}
+}
+
+func buildEndedTeamGamePingContent(finalTeams []database.TriviaTeam) string {
+	seen := make(map[string]struct{})
+	var mentions []string
+	for _, t := range finalTeams {
+		for _, uid := range t.MemberIDs {
+			if uid == "" {
+				continue
+			}
+			if _, ok := seen[uid]; ok {
+				continue
+			}
+			seen[uid] = struct{}{}
+			mentions = append(mentions, fmt.Sprintf("<@%s>", uid))
+		}
+	}
+	if len(mentions) == 0 {
+		return ""
+	}
+	return truncate(strings.Join(mentions, " "), 2000)
 }
 
 func (m *Module) endTeamGameAndAnnounce(s *discordgo.Session, game *database.TriviaGame) (*discordgo.MessageEmbed, error) {
@@ -921,7 +941,14 @@ func (m *Module) endTeamGameAndAnnounce(s *discordgo.Session, game *database.Tri
 			Components: &emptyComps,
 		})
 	}
-	_, _ = s.ChannelMessageSendEmbed(game.ChannelID, endedEmbed)
+	pingContent := buildEndedTeamGamePingContent(finalTeams)
+	_, _ = s.ChannelMessageSendComplex(game.ChannelID, &discordgo.MessageSend{
+		Content: pingContent,
+		Embeds:  []*discordgo.MessageEmbed{endedEmbed},
+		AllowedMentions: &discordgo.MessageAllowedMentions{
+			Parse: []discordgo.AllowedMentionType{discordgo.AllowedMentionTypeUsers},
+		},
+	})
 	return endedEmbed, nil
 }
 

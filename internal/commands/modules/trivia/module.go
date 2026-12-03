@@ -461,10 +461,13 @@ func formatOptionPrefix(pos int, emoji string) string {
 }
 
 // formatVoterMentions formats user IDs as comma-separated mentions, truncating gracefully
-// with "+N more" if it would exceed maxChars.
+// with "+N more" if it would exceed maxChars. A budget <= 0 returns no mentions.
 func formatVoterMentions(userIDs []string, maxChars int) string {
 	if len(userIDs) == 0 {
 		return "_(none)_"
+	}
+	if maxChars <= 0 {
+		return ""
 	}
 	var sb strings.Builder
 	for idx, uid := range userIDs {
@@ -477,9 +480,13 @@ func formatVoterMentions(userIDs []string, maxChars int) string {
 		if remaining > 0 {
 			reserve = len(fmt.Sprintf(" +%d more", remaining))
 		}
-		if maxChars > 0 && sb.Len()+len(part)+reserve > maxChars {
+		if sb.Len()+len(part)+reserve > maxChars {
 			if idx == 0 {
-				return fmt.Sprintf("+%d voters", len(userIDs))
+				overflow := fmt.Sprintf("+%d voters", len(userIDs))
+				if len(overflow) > maxChars {
+					return ""
+				}
+				return overflow
 			}
 			sb.WriteString(fmt.Sprintf(" +%d more", len(userIDs)-idx))
 			break

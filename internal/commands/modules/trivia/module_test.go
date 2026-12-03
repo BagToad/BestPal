@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"gamerpal/internal/commands/types"
 	"gamerpal/internal/database"
@@ -385,16 +386,16 @@ func TestClosedRoundAndHostTrackerPreserveAllOptionsWithLargeVoters(t *testing.T
 	}
 
 	closed := renderClosedRoundEmbeds(res)[0]
-	if len(closed.Description) > 4096 {
-		t.Fatalf("closed embed description exceeds 4096: %d", len(closed.Description))
+	if utf8.RuneCountInString(closed.Description) > 4096 {
+		t.Fatalf("closed embed description exceeds 4096 chars: %d", utf8.RuneCountInString(closed.Description))
 	}
 	if !strings.Contains(closed.Description, "Option-10-") || !strings.Contains(closed.Description, "**Final Voters:** 400") {
 		t.Fatalf("closed embed truncated final option or totals")
 	}
 
 	host := renderHostTrackerEmbed(res)
-	if len(host.Description) > 4096 {
-		t.Fatalf("host tracker embed description exceeds 4096: %d", len(host.Description))
+	if utf8.RuneCountInString(host.Description) > 4096 {
+		t.Fatalf("host tracker embed description exceeds 4096 chars: %d", utf8.RuneCountInString(host.Description))
 	}
 	if !strings.Contains(host.Description, "Option-10-") {
 		t.Fatalf("host tracker embed truncated final option")
@@ -416,5 +417,14 @@ func TestEndedTeamGameEmbedBoundsLargeRosters(t *testing.T) {
 	}
 	if !strings.Contains(embed.Description, "Second Team") || !strings.Contains(embed.Description, "🥈") {
 		t.Fatalf("second team standings were truncated by first team's roster:\n%s", embed.Description)
+	}
+}
+
+func TestFormatVoterMentionsZeroBudgetReturnsEmpty(t *testing.T) {
+	if got := formatVoterMentions([]string{"u1", "u2"}, 0); got != "" {
+		t.Fatalf("expected empty string for zero mention budget, got %q", got)
+	}
+	if got := formatVoterMentions([]string{"u1", "u2"}, -5); got != "" {
+		t.Fatalf("expected empty string for negative mention budget, got %q", got)
 	}
 }

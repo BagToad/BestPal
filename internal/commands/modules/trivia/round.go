@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gamerpal/internal/database"
 	"gamerpal/internal/utils"
@@ -236,7 +237,7 @@ func computePerOptionVoterBudget(headerLen, footerLen int, baseLines []string, m
 	}
 	fixedLen := headerLen + footerLen
 	for _, line := range baseLines {
-		fixedLen += len(line) + 1 // +1 for trailing newline
+		fixedLen += utf8.RuneCountInString(line) + 1 // +1 for trailing newline
 	}
 	remaining := maxDescLen - fixedLen
 	if remaining <= 0 {
@@ -264,7 +265,7 @@ func renderClosedRoundEmbeds(res *database.TriviaRoundResults) []*discordgo.Mess
 		}
 		baseLines[i] = fmt.Sprintf("%s **%s**%s\n%s `%d` (%d%%) — ", formatOptionPrefix(opt.Position, opt.Emoji), opt.Label, correctTag, bar, votes, pct)
 	}
-	perOptVoterBudget := computePerOptionVoterBudget(len(header), len(footerLine), baseLines, 4096)
+	perOptVoterBudget := computePerOptionVoterBudget(utf8.RuneCountInString(header), utf8.RuneCountInString(footerLine), baseLines, 4096)
 
 	var sb strings.Builder
 	sb.WriteString(header)
@@ -337,7 +338,7 @@ func renderHostTrackerEmbed(res *database.TriviaRoundResults) *discordgo.Message
 		}
 		baseLines[i] = fmt.Sprintf("%s **%s**%s\n%s `%d` (%d%%) — ", formatOptionPrefix(opt.Position, opt.Emoji), opt.Label, correctTag, bar, votes, pct)
 	}
-	perOptVoterBudget := computePerOptionVoterBudget(len(header), 0, baseLines, 4096)
+	perOptVoterBudget := computePerOptionVoterBudget(utf8.RuneCountInString(header), 0, baseLines, 4096)
 
 	var sb strings.Builder
 	sb.WriteString(header)
@@ -1101,7 +1102,7 @@ func buildEndedTeamGameEmbed(game *database.TriviaGame, finalTeams []database.Tr
 	for idx := range finalTeams {
 		rosterLinePrefixes[idx] = scoreLines[idx] + "\n   "
 	}
-	perTeamRosterBudget := computePerOptionVoterBudget(len(header), 0, rosterLinePrefixes, 4096)
+	perTeamRosterBudget := computePerOptionVoterBudget(utf8.RuneCountInString(header), 0, rosterLinePrefixes, 4096)
 
 	var sb strings.Builder
 	sb.WriteString(header)

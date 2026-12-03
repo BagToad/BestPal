@@ -48,6 +48,9 @@ type Module struct {
 
 	roundLockMu sync.Mutex
 	roundLocks  map[int64]*sync.Mutex
+
+	gameLockMu sync.Mutex
+	gameLocks  map[int64]*sync.Mutex
 }
 
 // Service implements types.ModuleService to periodically close expired rounds.
@@ -64,6 +67,7 @@ func New(deps *types.Dependencies) *Module {
 		drafts:       make(map[string]*triviaDraft),
 		hostTrackers: make(map[int64]*hostVoteTracker),
 		roundLocks:   make(map[int64]*sync.Mutex),
+		gameLocks:    make(map[int64]*sync.Mutex),
 		nowFn:        func() time.Time { return time.Now().UTC() },
 	}
 	m.service = &Service{module: m}
@@ -80,6 +84,20 @@ func (m *Module) roundMutex(roundID int64) *sync.Mutex {
 	if mu == nil {
 		mu = &sync.Mutex{}
 		m.roundLocks[roundID] = mu
+	}
+	return mu
+}
+
+func (m *Module) gameMutex(gameID int64) *sync.Mutex {
+	m.gameLockMu.Lock()
+	defer m.gameLockMu.Unlock()
+	if m.gameLocks == nil {
+		m.gameLocks = make(map[int64]*sync.Mutex)
+	}
+	mu := m.gameLocks[gameID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.gameLocks[gameID] = mu
 	}
 	return mu
 }
@@ -107,12 +125,14 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 					Name:        "title",
 					Description: "Optional game / category title (e.g. Pokemon Trivia)",
 					Required:    false,
+					MaxLength:   60,
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "question",
 					Description: "The trivia question (can also be edited in setup)",
 					Required:    false,
+					MaxLength:   500,
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionInteger,
@@ -192,6 +212,17 @@ func (s *Service) sweepExpiredRounds() error {
 		if err := s.module.retryPendingRoundDelivery(s.Session, id); err != nil {
 			if s.module.config != nil && s.module.config.Logger != nil {
 				s.module.config.Logger.Errorf("Failed to retry trivia round %d announcement: %v", id, err)
+			}
+		}
+	}
+	pendingGameIDs, err := s.module.db.ListPendingEndedTriviaGameIDs()
+	if err != nil {
+		return fmt.Errorf("list pending ended trivia games: %w", err)
+	}
+	for _, gid := range pendingGameIDs {
+		if err := s.module.retryPendingGameEndDelivery(s.Session, gid); err != nil {
+			if s.module.config != nil && s.module.config.Logger != nil {
+				s.module.config.Logger.Errorf("Failed to retry ended trivia game %d announcement: %v", gid, err)
 			}
 		}
 	}

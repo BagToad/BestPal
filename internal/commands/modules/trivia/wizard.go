@@ -1332,6 +1332,7 @@ func (m *Module) launchTeamLobby(s *discordgo.Session, i *discordgo.InteractionC
 	})
 	if err != nil {
 		_, _ = m.db.EndTriviaGame(game.ID, m.now())
+		_ = m.db.MarkTriviaGameEndedAnnouncementSent(game.ID)
 		d.Notice = fmt.Sprintf("❌ Failed to post team lobby: %v", err)
 		m.updateWizardMessage(s, i, d)
 		return

@@ -284,4 +284,33 @@ func TestTriviaTeamGameScoringAndCleanup(t *testing.T) {
 			t.Fatalf("round %d should no longer be pending after marking sent", rPending.ID)
 		}
 	}
+
+	// Verify ended team game persists final standings snapshot and pending delivery flag.
+	endedGameRow, err := db.GetTriviaGame(game.ID)
+	if err != nil {
+		t.Fatalf("GetTriviaGame ended: %v", err)
+	}
+	if endedGameRow.EndedAnnouncementSent {
+		t.Fatalf("expected ended game %d to start with EndedAnnouncementSent=false", game.ID)
+	}
+	snapTeams, err := ParseFinalStandings(endedGameRow.FinalStandingsJSON)
+	if err != nil || len(snapTeams) != 2 || snapTeams[0].Score != 2 {
+		t.Fatalf("unexpected persisted final standings snapshot: %+v (err=%v)", snapTeams, err)
+	}
+	pendingGames, err := db.ListPendingEndedTriviaGameIDs()
+	if err != nil || len(pendingGames) == 0 || pendingGames[0] != game.ID {
+		t.Fatalf("expected ended game %d in pending ended games, got %v (err=%v)", game.ID, pendingGames, err)
+	}
+	if err := db.MarkTriviaGameEndedAnnouncementSent(game.ID); err != nil {
+		t.Fatalf("MarkTriviaGameEndedAnnouncementSent: %v", err)
+	}
+	pendingGamesAfter, err := db.ListPendingEndedTriviaGameIDs()
+	if err != nil {
+		t.Fatalf("ListPendingEndedTriviaGameIDs after mark: %v", err)
+	}
+	for _, gid := range pendingGamesAfter {
+		if gid == game.ID {
+			t.Fatalf("game %d should no longer be pending after marking sent", game.ID)
+		}
+	}
 }

@@ -352,3 +352,69 @@ func TestRevealAnnouncementChunksMentionsAndLength(t *testing.T) {
 		t.Fatalf("expected %d total mentioned winners across chunks, got %d", len(winners), totalMentioned)
 	}
 }
+
+func TestClosedRoundAndHostTrackerPreserveAllOptionsWithLargeVoters(t *testing.T) {
+	longQ := strings.Repeat("Q", 500)
+	opts := make([]database.TriviaOption, 10)
+	counts := make(map[int64]int)
+	voters := make(map[int64][]string)
+	for i := 0; i < 10; i++ {
+		id := int64(i + 1)
+		opts[i] = database.TriviaOption{
+			ID:        id,
+			Position:  i + 1,
+			Label:     fmt.Sprintf("Option-%d-%s", i+1, strings.Repeat("x", 60)),
+			IsCorrect: i == 9,
+		}
+		counts[id] = 40
+		for v := 0; v < 40; v++ {
+			voters[id] = append(voters[id], fmt.Sprintf("10000000000000%02d%02d", i, v))
+		}
+	}
+	res := &database.TriviaRoundResults{
+		Round: &database.TriviaRound{
+			ID:       42,
+			Question: longQ,
+			Status:   database.TriviaRoundStatusClosed,
+			Options:  opts,
+		},
+		TotalVoters:      400,
+		OptionVoteCounts: counts,
+		OptionVoters:     voters,
+		CorrectUserIDs:   voters[10],
+	}
+
+	closed := renderClosedRoundEmbeds(res)[0]
+	if len(closed.Description) > 4096 {
+		t.Fatalf("closed embed description exceeds 4096: %d", len(closed.Description))
+	}
+	if !strings.Contains(closed.Description, "Option-10-") || !strings.Contains(closed.Description, "**Final Voters:** 400") {
+		t.Fatalf("closed embed truncated final option or totals")
+	}
+
+	host := renderHostTrackerEmbed(res)
+	if len(host.Description) > 4096 {
+		t.Fatalf("host tracker embed description exceeds 4096: %d", len(host.Description))
+	}
+	if !strings.Contains(host.Description, "Option-10-") {
+		t.Fatalf("host tracker embed truncated final option")
+	}
+}
+
+func TestEndedTeamGameEmbedBoundsLargeRosters(t *testing.T) {
+	bigRoster := make([]string, 220)
+	for i := range bigRoster {
+		bigRoster[i] = fmt.Sprintf("200000000000000%03d", i)
+	}
+	teams := []database.TriviaTeam{
+		{ID: 1, Name: "Giant Team", Emoji: "🔴", Score: 10, MemberIDs: bigRoster},
+		{ID: 2, Name: "Second Team", Emoji: "🔵", Score: 5, MemberIDs: []string{"300000000000000001"}},
+	}
+	embed := buildEndedTeamGameEmbed(&database.TriviaGame{ID: 1, CreatorID: "host-1", Name: "Big Game"}, teams)
+	if len(embed.Description) > 4096 {
+		t.Fatalf("ended team embed exceeds 4096: %d", len(embed.Description))
+	}
+	if !strings.Contains(embed.Description, "Second Team") || !strings.Contains(embed.Description, "🥈") {
+		t.Fatalf("second team standings were truncated by first team's roster:\n%s", embed.Description)
+	}
+}

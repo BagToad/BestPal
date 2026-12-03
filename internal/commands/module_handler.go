@@ -25,6 +25,7 @@ import (
 	"gamerpal/internal/commands/modules/squads"
 	"gamerpal/internal/commands/modules/status"
 	"gamerpal/internal/commands/modules/trickortreat"
+	"gamerpal/internal/commands/modules/trivia"
 	"gamerpal/internal/commands/modules/userstats"
 	"gamerpal/internal/commands/modules/welcome"
 	"gamerpal/internal/commands/types"
@@ -120,6 +121,7 @@ func (h *ModuleHandler) registerModules() {
 		{"slidepuzzle", slidepuzzle.New(h.deps)},
 		{"squads", squads.New(h.deps)},
 		{"advent", advent.New(h.deps)},
+		{"trivia", trivia.New(h.deps)},
 	}
 
 	for _, m := range modules {
@@ -233,6 +235,12 @@ func (h *ModuleHandler) HandleComponentInteraction(s *discordgo.Session, i *disc
 		} else {
 			h.config.Logger.Warn("Scamguard interaction received but scamguard module not available")
 		}
+	case strings.HasPrefix(cid, "trivia:"):
+		if trivMod, ok := h.GetModule("trivia").(*trivia.Module); ok {
+			trivMod.HandleComponent(s, i)
+		} else {
+			h.config.Logger.Warn("Trivia interaction received but trivia module not available")
+		}
 	default:
 		// LFG module handles all other component interactions
 		if lfgMod, ok := h.GetModule("lfg").(*lfg.Module); ok {
@@ -266,6 +274,14 @@ func (h *ModuleHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Int
 			sqMod.HandleModalSubmit(s, i)
 		} else {
 			h.config.Logger.Warn("Squad modal submit received but squads module not available")
+		}
+		return
+	}
+	if strings.HasPrefix(i.ModalSubmitData().CustomID, "trivia:") {
+		if trivMod, ok := h.GetModule("trivia").(*trivia.Module); ok {
+			trivMod.HandleModalSubmit(s, i)
+		} else {
+			h.config.Logger.Warn("Trivia modal submit received but trivia module not available")
 		}
 		return
 	}

@@ -1,6 +1,7 @@
 package trivia
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -1111,7 +1112,16 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		}
 		round, err := m.postTriviaRound(s, d)
 		if err != nil {
-			d.Notice = fmt.Sprintf("❌ Failed to post trivia round: %v", err)
+			if errors.Is(err, database.ErrTriviaGameEnded) || errors.Is(err, database.ErrTriviaGameNotFound) {
+				d.ActiveGame = nil
+				d.TeamMode = false
+				if games, gErr := m.db.ListActiveTriviaGamesByCreator(d.ChannelID, d.CreatorID); gErr == nil {
+					d.ActiveGames = games
+				}
+				d.Notice = "⚠️ The selected team game has already ended. Pick another active game under **Team Trivia**, start a new one, or reopen `/trivia`."
+			} else {
+				d.Notice = fmt.Sprintf("❌ Failed to post trivia round: %v", err)
+			}
 			m.updateWizardMessage(s, i, d)
 			return
 		}
@@ -1189,6 +1199,8 @@ func (m *Module) handleWizardModalSubmit(s *discordgo.Session, i *discordgo.Inte
 			imgURL := strings.TrimSpace(modalField(i, "image_url"))
 			if !validImageURL(imgURL) {
 				d.Notice = "⚠️ Option image URL must start with http:// or https://."
+			} else if emoji != "" && parseComponentEmoji(emoji) == nil {
+				d.Notice = "⚠️ Emoji must be a single Unicode emoji (e.g. 🔥) or custom Discord emoji (`<:name:id>`)."
 			} else {
 				d.Options[idx].Label = label
 				d.Options[idx].Emoji = emoji
@@ -1244,7 +1256,9 @@ func (m *Module) handleWizardModalSubmit(s *discordgo.Session, i *discordgo.Inte
 	case wizModalTeamAddID:
 		name := strings.TrimSpace(modalField(i, "name"))
 		emoji := strings.TrimSpace(modalField(i, "emoji"))
-		if name != "" && len(d.PendingTeam) < maxTeams {
+		if emoji != "" && parseComponentEmoji(emoji) == nil {
+			d.Notice = "⚠️ Team emoji must be a single Unicode emoji (e.g. 🔴) or custom Discord emoji (`<:name:id>`)."
+		} else if name != "" && len(d.PendingTeam) < maxTeams {
 			d.PendingTeam = append(d.PendingTeam, teamDraft{Name: name, Emoji: emoji})
 		}
 		m.updateWizardMessage(s, i, d)

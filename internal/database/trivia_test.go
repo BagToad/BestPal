@@ -243,4 +243,45 @@ func TestTriviaTeamGameScoringAndCleanup(t *testing.T) {
 	if len(remainingTeams) != 0 {
 		t.Fatalf("expected 0 teams after game end cleanup, got %d", len(remainingTeams))
 	}
+
+	// Creating a round linked to an already-ended game must be rejected.
+	_, err = db.CreateTriviaRound(&TriviaRound{
+		GuildID: "g1", ChannelID: "c1", CreatorID: "host-1", GameID: &game.ID, Question: "Too late?",
+	}, []TriviaOption{
+		{Position: 1, Label: "Yes", IsCorrect: true},
+		{Position: 2, Label: "No", IsCorrect: false},
+	})
+	if err != ErrTriviaGameEnded {
+		t.Fatalf("expected ErrTriviaGameEnded when creating round for ended game, got %v", err)
+	}
+
+	// Closed rounds remain in the pending announcement queue until marked sent.
+	rPending, err := db.CreateTriviaRound(&TriviaRound{
+		GuildID: "g1", ChannelID: "c1", CreatorID: "host-1", Question: "Retry me?",
+	}, []TriviaOption{
+		{Position: 1, Label: "A", IsCorrect: true},
+		{Position: 2, Label: "B", IsCorrect: false},
+	})
+	if err != nil {
+		t.Fatalf("CreateTriviaRound pending: %v", err)
+	}
+	if _, err := db.CloseTriviaRound(rPending.ID, time.Now().UTC()); err != nil {
+		t.Fatalf("CloseTriviaRound pending: %v", err)
+	}
+	pendingIDs, err := db.ListPendingAnnouncementTriviaRoundIDs()
+	if err != nil || len(pendingIDs) == 0 || pendingIDs[len(pendingIDs)-1] != rPending.ID {
+		t.Fatalf("expected round %d in pending announcements, got %v (err=%v)", rPending.ID, pendingIDs, err)
+	}
+	if err := db.MarkTriviaRoundAnnouncementSent(rPending.ID); err != nil {
+		t.Fatalf("MarkTriviaRoundAnnouncementSent: %v", err)
+	}
+	pendingAfter, err := db.ListPendingAnnouncementTriviaRoundIDs()
+	if err != nil {
+		t.Fatalf("ListPendingAnnouncementTriviaRoundIDs after mark: %v", err)
+	}
+	for _, id := range pendingAfter {
+		if id == rPending.ID {
+			t.Fatalf("round %d should no longer be pending after marking sent", rPending.ID)
+		}
+	}
 }

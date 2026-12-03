@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"gamerpal/internal/commands/types"
 	"gamerpal/internal/config"
@@ -183,6 +184,17 @@ func (s *Service) sweepExpiredRounds() error {
 			}
 		}
 	}
+	pendingIDs, err := s.module.db.ListPendingAnnouncementTriviaRoundIDs()
+	if err != nil {
+		return fmt.Errorf("list pending trivia announcements: %w", err)
+	}
+	for _, id := range pendingIDs {
+		if err := s.module.retryPendingRoundDelivery(s.Session, id); err != nil {
+			if s.module.config != nil && s.module.config.Logger != nil {
+				s.module.config.Logger.Errorf("Failed to retry trivia round %d announcement: %v", id, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -278,18 +290,67 @@ func parseComponentEmoji(raw string) *discordgo.ComponentEmoji {
 			ID:       matches[3],
 		}
 	}
-	// Reject plain ASCII words so Discord doesn't error on invalid component emoji.
-	hasNonASCII := false
-	for _, r := range raw {
-		if r > 127 {
-			hasNonASCII = true
-			break
-		}
-	}
-	if !hasNonASCII {
+	if !isValidUnicodeEmoji(raw) {
 		return nil
 	}
 	return &discordgo.ComponentEmoji{Name: raw}
+}
+
+// isValidUnicodeEmoji checks that raw is a single Unicode emoji (or ZWJ/keycap/flag
+// sequence) with no whitespace or plain text characters like "é" or "🔥 hello".
+func isValidUnicodeEmoji(raw string) bool {
+	runes := []rune(raw)
+	if len(runes) == 0 || len(runes) > 16 {
+		return false
+	}
+	// Keycap sequences: [0-9#*]\ufe0f?\u20e3
+	if len(runes) == 2 && (runes[0] == '#' || runes[0] == '*' || (runes[0] >= '0' && runes[0] <= '9')) && runes[1] == '\u20e3' {
+		return true
+	}
+	if len(runes) == 3 && (runes[0] == '#' || runes[0] == '*' || (runes[0] >= '0' && runes[0] <= '9')) && runes[1] == '\ufe0f' && runes[2] == '\u20e3' {
+		return true
+	}
+
+	hasEmojiBase := false
+	for _, r := range runes {
+		if unicode.IsSpace(r) {
+			return false
+		}
+		if isEmojiRune(r) {
+			hasEmojiBase = true
+			continue
+		}
+		// Allow ZWJ, variation selectors, skin-tone modifiers, and tag characters used in flag sequences.
+		if r == '\u200d' || r == '\ufe0f' || r == '\ufe0e' ||
+			(r >= 0x1F3FB && r <= 0x1F3FF) ||
+			(r >= 0xE0020 && r <= 0xE007F) {
+			continue
+		}
+		return false
+	}
+	return hasEmojiBase
+}
+
+func isEmojiRune(r rune) bool {
+	switch {
+	case r >= 0x1F300 && r <= 0x1FAFF: // Misc Symbols & Pictographs, Emoticons, Transport, Supplemental, Extended-A
+		return true
+	case r >= 0x2600 && r <= 0x27BF: // Misc Symbols & Dingbats
+		return true
+	case r >= 0x1F1E6 && r <= 0x1F1FF: // Regional Indicator Symbols (flags)
+		return true
+	case r >= 0x2300 && r <= 0x23FF: // Misc Technical (watches, hourglass, playback, etc.)
+		return true
+	case r >= 0x2B00 && r <= 0x2BFF: // Misc Symbols & Arrows (stars, squares)
+		return true
+	case r == 0x00A9 || r == 0x00AE || r == 0x203C || r == 0x2049 ||
+		r == 0x2122 || r == 0x2139 || (r >= 0x2194 && r <= 0x21AA) ||
+		r == 0x24C2 || r == 0x25AA || r == 0x25AB || r == 0x25B6 || r == 0x25C0 ||
+		(r >= 0x25FB && r <= 0x25FE) || r == 0x3030 || r == 0x303D || r == 0x3297 || r == 0x3299:
+		return true
+	default:
+		return false
+	}
 }
 
 // validImageURL returns true if raw is empty or an http/https URL.

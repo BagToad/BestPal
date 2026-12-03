@@ -1,6 +1,7 @@
 package trivia
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -264,5 +265,90 @@ func TestDraftValidation(t *testing.T) {
 	d.TeamMode = true
 	if msg := d.validateForPost(); msg == "" {
 		t.Fatal("expected team mode without active game to fail validation")
+	}
+}
+
+func TestParseComponentEmojiValidation(t *testing.T) {
+	valid := []string{"🔥", "❤️", "1️⃣", "🇺🇸", "<:pepe:123456>", "<a:dance:789012>"}
+	for _, raw := range valid {
+		if parseComponentEmoji(raw) == nil {
+			t.Errorf("expected %q to be accepted as a component emoji", raw)
+		}
+	}
+	invalid := []string{"", "hello", "é", "🔥 hello", "café", "123"}
+	for _, raw := range invalid {
+		if parseComponentEmoji(raw) != nil {
+			t.Errorf("expected %q to be rejected as a component emoji", raw)
+		}
+	}
+}
+
+func TestOpenRoundFullQuestionAndTenthOptionImageLink(t *testing.T) {
+	longQ := strings.Repeat("Long question text ", 22) + "END_MARKER?"
+	opts := make([]database.TriviaOption, 10)
+	for i := 0; i < 10; i++ {
+		opts[i] = database.TriviaOption{
+			ID:       int64(i + 1),
+			Position: i + 1,
+			Label:    fmt.Sprintf("Opt %d", i+1),
+			ImageURL: fmt.Sprintf("https://example.com/img%d.png", i+1),
+		}
+	}
+	round := &database.TriviaRound{
+		ID:       1,
+		Question: longQ,
+		Options:  opts,
+	}
+
+	embeds := renderOpenRoundEmbeds(round, 0)
+	if len(embeds) != 10 {
+		t.Fatalf("expected 10 embeds (1 main + 9 option images), got %d", len(embeds))
+	}
+	if !strings.Contains(embeds[0].Description, "END_MARKER?") {
+		t.Fatalf("expected full untruncated question in open embed description")
+	}
+	if !strings.Contains(embeds[0].Description, "https://example.com/img10.png") {
+		t.Fatalf("expected 10th option image URL to be linked in main embed description:\n%s", embeds[0].Description)
+	}
+}
+
+func TestRevealAnnouncementChunksMentionsAndLength(t *testing.T) {
+	m := New(&types.Dependencies{})
+	winners := make([]string, 135)
+	for i := range winners {
+		winners[i] = fmt.Sprintf("100000000000000%03d", i)
+	}
+	res := &database.TriviaRoundResults{
+		Round: &database.TriviaRound{
+			ID:       9,
+			Question: "Who wins?",
+			Options: []database.TriviaOption{
+				{ID: 1, Position: 1, Label: "Everyone", IsCorrect: true},
+			},
+		},
+		TotalVoters:      len(winners),
+		OptionVoteCounts: map[int64]int{1: len(winners)},
+		OptionVoters:     map[int64][]string{1: winners},
+		CorrectUserIDs:   winners,
+	}
+
+	msgs := m.buildRevealAnnouncementMessages(res)
+	if len(msgs) < 2 {
+		t.Fatalf("expected at least 2 chunked messages for 135 winners, got %d", len(msgs))
+	}
+	totalMentioned := 0
+	for idx, msg := range msgs {
+		if len(msg.Content) > 2000 {
+			t.Errorf("chunk %d exceeds 2000 chars (%d)", idx, len(msg.Content))
+		}
+		if msg.AllowedMentions != nil && len(msg.AllowedMentions.Users) > 100 {
+			t.Errorf("chunk %d exceeds 100 allowed mention users (%d)", idx, len(msg.AllowedMentions.Users))
+		}
+		if msg.AllowedMentions != nil {
+			totalMentioned += len(msg.AllowedMentions.Users)
+		}
+	}
+	if totalMentioned != len(winners) {
+		t.Fatalf("expected %d total mentioned winners across chunks, got %d", len(winners), totalMentioned)
 	}
 }

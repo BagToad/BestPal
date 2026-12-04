@@ -154,8 +154,13 @@ func TestRenderDigestEmbedRespectsLimitsAndEscapesMarkdown(t *testing.T) {
 
 	embed := msg.Embeds[0]
 	require.Equal(t, "https://store-images.s-microsoft.com/thumb.jpg", embed.Thumbnail.URL)
-	require.Len(t, embed.Fields, 1)
-	require.LessOrEqual(t, utf8.RuneCountInString(embed.Fields[0].Value), maxEmbedFieldLen)
+	require.Greater(t, len(embed.Fields), 1)
+	totalLen := utf8.RuneCountInString(embed.Title) + utf8.RuneCountInString(embed.Footer.Text)
+	for _, f := range embed.Fields {
+		require.LessOrEqual(t, utf8.RuneCountInString(f.Value), maxEmbedFieldLen)
+		totalLen += utf8.RuneCountInString(f.Name) + utf8.RuneCountInString(f.Value)
+	}
+	require.LessOrEqual(t, totalLen, maxEmbedTotalLen)
 	require.Contains(t, embed.Fields[0].Value, `Game \[0\] \*Special\*`)
-	require.Contains(t, embed.Fields[0].Value, "more...*")
+	require.Contains(t, embed.Fields[len(embed.Fields)-1].Value, "more...*")
 }

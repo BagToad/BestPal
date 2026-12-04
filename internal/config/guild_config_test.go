@@ -171,6 +171,7 @@ func TestGamePassValidatorsAndDefaults(t *testing.T) {
 	require.Error(t, ValidateCron("not a cron"))
 	require.Error(t, ValidateCron("* * * * *"), "sub-15m cadence should be rejected")
 	require.Error(t, ValidateCron("*/5 * * * *"), "sub-15m cadence should be rejected")
+	require.Error(t, ValidateCron("0 0 31 2 *"), "impossible calendar date should be rejected")
 
 	require.NoError(t, ValidateMarket("US"))
 	require.NoError(t, ValidateMarket("gb"))

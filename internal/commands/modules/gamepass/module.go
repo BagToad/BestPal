@@ -632,7 +632,11 @@ func (m *Module) handleStatus(s *discordgo.Session, i *discordgo.InteractionCrea
 				base = now
 			}
 			next := sched.Next(base.In(loc))
-			nextVal = fmt.Sprintf("<t:%d:F> (<t:%d:R>)", next.Unix(), next.Unix())
+			if next.IsZero() {
+				nextVal = "Invalid schedule (no upcoming run)"
+			} else {
+				nextVal = fmt.Sprintf("<t:%d:F> (<t:%d:R>)", next.Unix(), next.Unix())
+			}
 		}
 	}
 	lastVal := "Never"
@@ -695,19 +699,6 @@ func (m *Module) handleSeed(s *discordgo.Session, i *discordgo.InteractionCreate
 		}
 	}
 
-	if clearFlag {
-		m.runMu.Lock()
-		err := m.store.ClearGamePassState(i.GuildID)
-		m.runMu.Unlock()
-		if err != nil {
-			m.config.Logger.Errorf("gamepass: clear state: %v", err)
-			m.respondEphemeral(s, i, "❌ Failed to clear Game Pass history.")
-			return
-		}
-		m.respondEphemeral(s, i, "✅ Cleared tracked Game Pass history for this server.")
-		return
-	}
-
 	if err := m.ops.Respond(s, i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
@@ -720,6 +711,16 @@ func (m *Module) handleSeed(s *discordgo.Session, i *discordgo.InteractionCreate
 
 	m.runMu.Lock()
 	defer m.runMu.Unlock()
+
+	if clearFlag {
+		if err := m.store.ClearGamePassState(i.GuildID); err != nil {
+			m.config.Logger.Errorf("gamepass: clear state: %v", err)
+			m.editEphemeral(s, i, "❌ Failed to clear Game Pass history.", nil)
+			return
+		}
+		m.editEphemeral(s, i, "✅ Cleared tracked Game Pass history for this server.", nil)
+		return
+	}
 
 	gc := m.config.ForGuild(i.GuildID)
 	counts, err := m.seedGuild(i.GuildID, gc, m.now())
@@ -793,6 +794,9 @@ func (m *Module) tick() error {
 		lastRun = state.SeededAt
 	}
 	nextRun := sched.Next(lastRun.In(loc))
+	if nextRun.IsZero() {
+		return fmt.Errorf("gamepass: schedule %q has no upcoming run", gc.GetGamePassSchedule())
+	}
 	if now.Before(nextRun) {
 		return nil
 	}

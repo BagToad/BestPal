@@ -748,9 +748,6 @@ func buildSection(
 			g.JoinDate = latestValidTime(conDate, pcDate)
 		case ListComing:
 			g.ComingDate = earliestValidTime(conDate, pcDate)
-			if g.ComingDate.IsZero() {
-				g.ComingDate = g.ReleaseDate
-			}
 		}
 
 		applyAttributes(&g, cm.Attributes)

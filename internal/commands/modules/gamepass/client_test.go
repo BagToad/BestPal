@@ -92,7 +92,7 @@ func TestClientFetchSnapshotHydrationAndSiblingDedupe(t *testing.T) {
 						"ProductTitle":          "The Expanse",
 						"Categories":            []string{"Role playing"},
 						"ConsoleComingSoonDate": "9998-12-30T00:00:00Z",
-						"OriginalReleaseDate":   "9998-12-30T00:00:00Z",
+						"OriginalReleaseDate":   "2019-05-01T00:00:00Z",
 					},
 					"MSCON": map[string]any{
 						"StoreId":      "MSCON",
@@ -217,7 +217,7 @@ func TestClientFetchSnapshotHydrationAndSiblingDedupe(t *testing.T) {
 	require.True(t, coming[0].OnPC && coming[0].OnXbox)
 	require.Equal(t, time.Date(2027, 1, 28, 14, 0, 0, 0, time.UTC), coming[0].ComingDate)
 	require.Equal(t, "The Expanse", coming[1].Title)
-	require.True(t, coming[1].ComingDate.IsZero(), "9998-12-30 sentinel must be scrubbed")
+	require.True(t, coming[1].ComingDate.IsZero(), "missing/sentinel coming date must stay zero (TBD), not fall back to OriginalReleaseDate")
 
 	// Leaving: Monster Sanctuary merged with Windows Version, keeping earlier exit date (Dec 10).
 	leaving := snap.Sections[ListLeaving]

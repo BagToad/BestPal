@@ -14,6 +14,7 @@ import (
 const (
 	xboxGreenColor    = 0x107C10
 	maxEmbedFieldLen  = 1024
+	maxEmbedFields    = 25
 	maxEmbedTotalLen  = 5600 // conservative headroom under Discord's 6000-char embed limit
 	maxDescriptionLen = 2048
 )
@@ -68,33 +69,55 @@ func RenderDigestEmbed(digest FilteredDigest, scheduled bool) *discordgo.Message
 	budget := maxEmbedTotalLen - utf8.RuneCountInString(title) - utf8.RuneCountInString(footer)
 
 	for _, sec := range digest.Sections {
-		if len(sec.Games) == 0 {
+		if len(sec.Games) == 0 || len(embed.Fields) >= maxEmbedFields {
 			continue
 		}
-		fieldName := sectionHeading(sec.Kind, sec.TotalMatched)
-		nameLen := utf8.RuneCountInString(fieldName)
-		if budget-nameLen < 120 {
-			break
-		}
 
-		// Split long sections across multiple fields if needed while staying inside total embed budget.
-		fieldMax := min(maxEmbedFieldLen, budget-nameLen)
 		lines := make([]string, 0, len(sec.Games))
 		for _, g := range sec.Games {
 			lines = append(lines, formatGameLine(sec.Kind, g))
 		}
 
 		hiddenByCap := sec.TotalMatched - len(sec.Games)
-		value, shown := packLines(lines, fieldMax, hiddenByCap)
-		if shown == 0 {
-			break
+		contName := sectionLabel(sec.Kind) + " (cont.)"
+		contNameLen := utf8.RuneCountInString(contName)
+
+		idx := 0
+		part := 0
+		for idx < len(lines) && len(embed.Fields) < maxEmbedFields {
+			fieldName := contName
+			if part == 0 {
+				fieldName = sectionHeading(sec.Kind, sec.TotalMatched)
+			}
+			nameLen := utf8.RuneCountInString(fieldName)
+			if budget-nameLen < 120 {
+				break
+			}
+
+			fieldMax := min(maxEmbedFieldLen, budget-nameLen)
+			canContinue := len(embed.Fields)+1 < maxEmbedFields && (budget-nameLen-fieldMax) >= contNameLen+120
+
+			var value string
+			var consumed int
+			if !canContinue {
+				value, _ = packLines(lines[idx:], fieldMax, hiddenByCap)
+				consumed = len(lines) - idx
+			} else {
+				value, consumed = packChunk(lines[idx:], fieldMax, hiddenByCap)
+			}
+			if value == "" || consumed == 0 {
+				break
+			}
+
+			embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+				Name:   fieldName,
+				Value:  value,
+				Inline: false,
+			})
+			budget -= nameLen + utf8.RuneCountInString(value)
+			idx += consumed
+			part++
 		}
-		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-			Name:   fieldName,
-			Value:  value,
-			Inline: false,
-		})
-		budget -= nameLen + utf8.RuneCountInString(value)
 	}
 
 	if len(embed.Fields) == 0 {
@@ -205,6 +228,49 @@ func formatDateBadge(kind string, g Game) string {
 		}
 	}
 	return ""
+}
+
+// packChunk packs as many lines as fit into a single field when another
+// continuation field is available. If all lines fit and extraHidden > 0, it
+// appends the "+N more..." footer when room allows, or holds back the last
+// line so the footer stays attached to content on the next field.
+func packChunk(lines []string, maxRunes int, extraHidden int) (string, int) {
+	if len(lines) == 0 || maxRunes <= 0 {
+		return "", 0
+	}
+	var kept []string
+	used := 0
+	for _, line := range lines {
+		sep := 0
+		if len(kept) > 0 {
+			sep = 1
+		}
+		lineLen := utf8.RuneCountInString(line)
+		if used+sep+lineLen > maxRunes {
+			if len(kept) == 0 {
+				kept = append(kept, truncateRunes(line, maxRunes))
+			}
+			break
+		}
+		kept = append(kept, line)
+		used += sep + lineLen
+	}
+
+	consumed := len(kept)
+	if consumed == len(lines) && extraHidden > 0 {
+		suffix := fmt.Sprintf("*+%d more...*", extraHidden)
+		suffixLen := 1 + utf8.RuneCountInString(suffix)
+		if used+suffixLen <= maxRunes {
+			kept = append(kept, suffix)
+		} else if consumed > 1 {
+			kept = kept[:consumed-1]
+			consumed--
+		} else {
+			value, _ := packLines(lines, maxRunes, extraHidden)
+			return value, len(lines)
+		}
+	}
+	return strings.Join(kept, "\n"), consumed
 }
 
 func packLines(lines []string, maxRunes int, extraHidden int) (string, int) {

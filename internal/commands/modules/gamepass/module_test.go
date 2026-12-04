@@ -3,9 +3,12 @@ package gamepass
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"gamerpal/internal/config"
 	"gamerpal/internal/database"
@@ -284,7 +287,60 @@ func TestStatusAndSeedCommands(t *testing.T) {
 	h.m.handleCommand(nil, modInteraction("seed",
 		&discordgo.ApplicationCommandInteractionDataOption{Name: "clear", Type: discordgo.ApplicationCommandOptionBoolean, Value: true},
 	))
+	require.Len(t, h.edits, 2)
+	require.Contains(t, *h.edits[1].Content, "Cleared tracked Game Pass history")
 	st, err := h.db.GetGamePassState("guild1")
 	require.NoError(t, err)
 	require.True(t, st.SeededAt.IsZero())
+}
+
+func TestSchedulerRejectsImpossibleCron(t *testing.T) {
+	h := newHarness(t, map[string]any{"gamepass_schedule": "0 0 31 2 *"}, sampleSnapshot())
+
+	// Initial tick seeds baseline.
+	require.NoError(t, h.m.tick())
+	require.Equal(t, 1, h.fetcher.calls)
+
+	// Impossible cron falls back to default schedule instead of firing every minute.
+	h.now = h.now.Add(time.Minute)
+	require.NoError(t, h.m.tick())
+	require.Equal(t, 1, h.fetcher.calls)
+}
+
+func TestRenderDigestEmbedSplitsLongSectionAcrossFields(t *testing.T) {
+	games := make([]Game, 0, 15)
+	for i := 1; i <= 15; i++ {
+		games = append(games, Game{
+			StoreID:       fmt.Sprintf("9NBLGGH%05d", i),
+			StoreIDs:      []string{fmt.Sprintf("9NBLGGH%05d", i)},
+			Title:         fmt.Sprintf("Awesome Game Pass Title Number %02d", i),
+			OnPC:          true,
+			OnXbox:        true,
+			Cloud:         true,
+			Categories:    []string{"Role playing"},
+			HasOnlineCoop: true,
+			JoinDate:      time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC),
+		})
+	}
+
+	embed := RenderDigestEmbed(FilteredDigest{
+		Criteria: FilterCriteria{List: ListAdded, Platforms: config.GamePassPlatformsBoth, Market: "US"},
+		Sections: []DigestSection{{Kind: ListAdded, Games: games, TotalMatched: 18}},
+	}, true)
+
+	require.Greater(t, len(embed.Fields), 1, "15 games should split across continuation fields instead of truncating into one field")
+	require.Equal(t, "Added Recently (18)", embed.Fields[0].Name)
+	require.Equal(t, "Added Recently (cont.)", embed.Fields[1].Name)
+
+	var combined strings.Builder
+	for _, f := range embed.Fields {
+		require.LessOrEqual(t, utf8.RuneCountInString(f.Value), maxEmbedFieldLen)
+		combined.WriteString(f.Value)
+		combined.WriteByte('\n')
+	}
+	allText := combined.String()
+	for i := 1; i <= 15; i++ {
+		require.Contains(t, allText, fmt.Sprintf("Awesome Game Pass Title Number %02d", i))
+	}
+	require.Contains(t, allText, "*+3 more...*")
 }

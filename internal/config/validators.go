@@ -99,8 +99,11 @@ func ValidateCron(s string) error {
 	}
 	ref := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	n1 := sched.Next(ref)
+	if n1.IsZero() {
+		return fmt.Errorf("cron expression never matches a valid date")
+	}
 	n2 := sched.Next(n1)
-	if !n1.IsZero() && !n2.IsZero() && n2.Sub(n1) < GamePassMinScheduleGap {
+	if !n2.IsZero() && n2.Sub(n1) < GamePassMinScheduleGap {
 		return fmt.Errorf("must run at most once every %s", GamePassMinScheduleGap)
 	}
 	return nil

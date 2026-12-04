@@ -162,3 +162,76 @@ var errFakeStore = &storeError{"boom"}
 type storeError struct{ msg string }
 
 func (e *storeError) Error() string { return e.msg }
+
+func TestGameSubsValidatorsAndDefaults(t *testing.T) {
+	require.NoError(t, ValidateCron("0 17 * * 2"))
+	require.NoError(t, ValidateCron("*/15 * * * *"))
+	require.NoError(t, ValidateCron("@weekly"))
+	require.Error(t, ValidateCron(""))
+	require.Error(t, ValidateCron("not a cron"))
+	require.Error(t, ValidateCron("* * * * *"), "sub-15m cadence should be rejected")
+	require.Error(t, ValidateCron("*/5 * * * *"), "sub-15m cadence should be rejected")
+	require.Error(t, ValidateCron("0,1,30 * * * *"), "uneven sub-15m gap after first interval should be rejected")
+	require.Error(t, ValidateCron("0 0 31 2 *"), "impossible calendar date should be rejected")
+
+	require.NoError(t, ValidateMarket("US"))
+	require.NoError(t, ValidateMarket("gb"))
+	require.Error(t, ValidateMarket("USA"))
+	require.Error(t, ValidateMarket("12"))
+
+	require.NoError(t, ValidateLocale("en-us"))
+	require.NoError(t, ValidateLocale("es-419"))
+	require.Error(t, ValidateLocale("english"))
+
+	cfg := NewMockConfig(map[string]any{"gamerpals_server_id": "G1"})
+	store := newFakeStore()
+	cfg.SetGuildStore(store)
+	gc := cfg.ForGuild("G1")
+
+	require.False(t, gc.GetGameSubsEnabled())
+	require.Equal(t, GameSubsDefaultSchedule, gc.GetGameSubsSchedule())
+	require.Equal(t, time.UTC, gc.GetGameSubsLocation())
+	require.Equal(t, GameSubsServiceBoth, gc.GetGameSubsServices())
+	require.Equal(t, GameSubsXboxPlatformsBoth, gc.GetGameSubsXboxPlatforms())
+	require.Equal(t, GameSubsTierAny, gc.GetGameSubsXboxTier())
+	require.Equal(t, GameSubsTierAny, gc.GetGameSubsPSTier())
+	require.Equal(t, GameSubsDefaultMarket, gc.GetGameSubsMarket())
+	require.Equal(t, GameSubsDefaultLanguage, gc.GetGameSubsLanguage())
+	require.Equal(t, GameSubsDefaultMaxItems, gc.GetGameSubsMaxItems())
+
+	// Valid overrides normalize case and apply immediately.
+	require.NoError(t, gc.SetOverride(KeyGameSubsSchedule, "0 14 * * *", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsTimezone, "America/Chicago", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsServices, "playstation", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsXboxPlatforms, "pc", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsXboxTier, GameSubsXboxTierPremium, "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsPSTier, GameSubsPSTierExtra, "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsMarket, "gb", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsLanguage, "EN-GB", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsMaxItems, "25", "U1"))
+
+	require.Equal(t, "0 14 * * *", gc.GetGameSubsSchedule())
+	require.Equal(t, "America/Chicago", gc.GetGameSubsTimezone())
+	require.Equal(t, GameSubsServicePlayStation, gc.GetGameSubsServices())
+	require.Equal(t, GameSubsXboxPlatformsPC, gc.GetGameSubsXboxPlatforms())
+	require.Equal(t, GameSubsXboxTierPremium, gc.GetGameSubsXboxTier())
+	require.Equal(t, GameSubsPSTierExtra, gc.GetGameSubsPSTier())
+	require.Equal(t, "GB", gc.GetGameSubsMarket())
+	require.Equal(t, "en-gb", gc.GetGameSubsLanguage())
+	require.Equal(t, 25, gc.GetGameSubsMaxItems())
+
+	// Invalid overrides fall back to safe defaults.
+	require.NoError(t, gc.SetOverride(KeyGameSubsSchedule, "0,1,30 * * * *", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsTimezone, "Mars/Phobos", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsXboxTier, "gold", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsPSTier, "platinum", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsMarket, "NOPE", "U1"))
+	require.NoError(t, gc.SetOverride(KeyGameSubsMaxItems, "999", "U1"))
+
+	require.Equal(t, GameSubsDefaultSchedule, gc.GetGameSubsSchedule())
+	require.Equal(t, time.UTC, gc.GetGameSubsLocation())
+	require.Equal(t, GameSubsTierAny, gc.GetGameSubsXboxTier())
+	require.Equal(t, GameSubsTierAny, gc.GetGameSubsPSTier())
+	require.Equal(t, GameSubsDefaultMarket, gc.GetGameSubsMarket())
+	require.Equal(t, GameSubsDefaultMaxItems, gc.GetGameSubsMaxItems())
+}

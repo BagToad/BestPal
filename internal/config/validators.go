@@ -2,9 +2,12 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/robfig/cron/v3"
 )
 
 // Reusable validators for setting descriptors and the panel write path. They
@@ -74,6 +77,68 @@ func ValidateCollectionName(s string) error {
 	}
 	if len([]rune(s)) > AdventMaxCollectionLen {
 		return fmt.Errorf("must be at most %d characters", AdventMaxCollectionLen)
+	}
+	return nil
+}
+
+// GameSubsMinScheduleGap prevents misconfigured cron expressions from polling
+// upstream endpoints too frequently.
+const GameSubsMinScheduleGap = 15 * time.Minute
+
+// ValidateCron accepts a standard 5-field cron expression or descriptor
+// (e.g. "0 17 * * 2", "@daily", "@weekly") that matches valid calendar dates
+// and never fires twice within GameSubsMinScheduleGap across a multi-day span.
+func ValidateCron(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return fmt.Errorf("must be a cron expression like 0 17 * * 2 or @weekly")
+	}
+	sched, err := cron.ParseStandard(s)
+	if err != nil {
+		return fmt.Errorf("must be a 5-field cron expression like 0 17 * * 2 or @weekly")
+	}
+	ref := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	prev := sched.Next(ref)
+	if prev.IsZero() {
+		return fmt.Errorf("cron expression never matches a valid date")
+	}
+	// Sample consecutive occurrences across a full week (up to 700 runs) so
+	// uneven lists like "0,1,30 * * * *" or midnight wrap-arounds like
+	// "55 23 * * *" + "0 0 * * *" are caught.
+	horizon := prev.Add(8 * 24 * time.Hour)
+	for range 700 {
+		next := sched.Next(prev)
+		if next.IsZero() {
+			break
+		}
+		if next.Sub(prev) < GameSubsMinScheduleGap {
+			return fmt.Errorf("must run at most once every %s", GameSubsMinScheduleGap)
+		}
+		if next.After(horizon) {
+			break
+		}
+		prev = next
+	}
+	return nil
+}
+
+var (
+	marketRe = regexp.MustCompile(`^[A-Za-z]{2}$`)
+	localeRe = regexp.MustCompile(`^[A-Za-z]{2,3}-[A-Za-z0-9]{2,4}$`)
+)
+
+// ValidateMarket accepts a 2-letter Xbox Store market code (e.g. US, GB, CA).
+func ValidateMarket(s string) error {
+	if !marketRe.MatchString(strings.TrimSpace(s)) {
+		return fmt.Errorf("must be a 2-letter country code like US, GB, or CA")
+	}
+	return nil
+}
+
+// ValidateLocale accepts an Xbox Store language locale (e.g. en-us, en-gb).
+func ValidateLocale(s string) error {
+	if !localeRe.MatchString(strings.TrimSpace(s)) {
+		return fmt.Errorf("must be a locale like en-us or en-gb")
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"gamerpal/internal/commands/modules/gamesubs"
 	"gamerpal/internal/commands/modules/squads"
 	"gamerpal/internal/config"
 	"slices"
@@ -168,6 +169,37 @@ func TestSquadSettingsPaginateWithinDiscordLimits(t *testing.T) {
 	last := len(pages) - 1
 	assert.Equal(t, last, m.pageOf(config.CategorySquads, config.KeySquadsPlatformMobileRoleID))
 	assert.Equal(t, 0, m.pageOf(config.CategorySquads, config.KeySquadsEnabled))
+}
+
+func TestGameSubsSettingsPaginateWithinDiscordLimits(t *testing.T) {
+	cfg := config.NewMockConfig(map[string]any{"gamerpals_server_id": "guild1"})
+	cfg.ApplyRegistry(config.NewRegistry((&gamesubs.Module{}).ConfigSettings()))
+	m := &Module{config: cfg}
+	require.Equal(t, []config.Category{config.CategoryGameSubs}, cfg.Registry().Categories())
+
+	pages := m.categoryPages(config.CategoryGameSubs)
+	require.NotEmpty(t, pages)
+	seen := 0
+	for n, page := range pages {
+		seen += len(page)
+		inner := categoryInner(t, m.renderCategoryPage("guild1", config.CategoryGameSubs, n, "✅ saved"))
+		total := 1
+		for _, c := range inner {
+			total++
+			if ar, ok := c.(discordgo.ActionsRow); ok {
+				total += len(ar.Components)
+			}
+		}
+		assert.LessOrEqualf(t, total, 40, "page %d has %d components", n+1, total)
+		modal := 0
+		for _, st := range page {
+			if !hasControl(st) {
+				modal++
+			}
+		}
+		assert.LessOrEqualf(t, modal, 5, "page %d has %d modal fields", n+1, modal)
+	}
+	assert.Equal(t, len(cfg.Registry().ByCategory(config.CategoryGameSubs)), seen)
 }
 
 func TestPageRefs(t *testing.T) {

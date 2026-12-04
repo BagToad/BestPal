@@ -245,6 +245,22 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("advent_items_per_door", AdventDefaultItemsPerDoor)
 	v.SetDefault("advent_post_trade_hours", AdventDefaultPostTradeHours)
 	v.SetDefault("advent_collection_name", AdventDefaultCollection)
+
+	// game subscriptions (Xbox Game Pass + PlayStation Plus) defaults
+	v.SetDefault("gamesubs_enabled", false)
+	v.SetDefault("gamesubs_schedule", GameSubsDefaultSchedule)
+	v.SetDefault("gamesubs_timezone", GameSubsDefaultTimezone)
+	v.SetDefault("gamesubs_services", GameSubsServiceBoth)
+	v.SetDefault("gamesubs_xbox_platforms", GameSubsXboxPlatformsBoth)
+	v.SetDefault("gamesubs_xbox_tier", GameSubsTierAny)
+	v.SetDefault("gamesubs_ps_tier", GameSubsTierAny)
+	v.SetDefault("gamesubs_include_coming_soon", true)
+	v.SetDefault("gamesubs_include_leaving_soon", true)
+	v.SetDefault("gamesubs_include_ps_trials", false)
+	v.SetDefault("gamesubs_multiplayer_only", false)
+	v.SetDefault("gamesubs_market", GameSubsDefaultMarket)
+	v.SetDefault("gamesubs_language", GameSubsDefaultLanguage)
+	v.SetDefault("gamesubs_max_items", GameSubsDefaultMaxItems)
 }
 
 // validateConfig validates that all required configuration fields are present

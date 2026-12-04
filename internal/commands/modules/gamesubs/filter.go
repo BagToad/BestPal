@@ -1,4 +1,4 @@
-package gamepass
+package gamesubs
 
 import (
 	"fmt"
@@ -16,22 +16,36 @@ const (
 	MultiplayerSinglePlayer = "singleplayer"
 )
 
+// Platform filter modes for manual queries (extends Xbox's both/pc/console with PS5/PS4).
+const (
+	PlatformFilterAny     = "any"
+	PlatformFilterPC      = "pc"
+	PlatformFilterXbox    = "console"
+	PlatformFilterPS5     = "ps5"
+	PlatformFilterPS4     = "ps4"
+)
+
 // FilterCriteria controls which games from a Snapshot survive into the digest.
 type FilterCriteria struct {
-	List               string // all, added, coming, leaving, ea-play, ubisoft, riot
-	Platforms          string // both, pc, console
+	Services           string // both, xbox, playstation
+	List               string // digest, or a specific List* constant
+	XboxPlatforms      string // both, pc, console (request-level)
+	PlatformFilter     string // any, pc, console, ps5, ps4 (item-level)
 	Market             string
 	Language           string
 	IncludeComingSoon  bool
 	IncludeLeavingSoon bool
+	IncludePSTrials    bool
 
-	Since time.Time // inclusive lower bound (calendar start of day in loc)
-	Until time.Time // inclusive upper bound (calendar end of day in loc)
-	Days  int       // relative window: last N days for added, next N days for coming/leaving
+	Since time.Time
+	Until time.Time
+	Days  int
 
 	Multiplayer  string // any, coop, multiplayer, crossplay, singleplayer
-	Tier         string // any, ultimate, pc, premium, essential, ea-play
-	Category     string // case-insensitive substring match against Categories
+	Tier         string // combined override (e.g. from /gamesubs run tier:...)
+	XboxTier     string // per-service Xbox tier filter (used when Tier is empty/"any")
+	PSTier       string // per-service PS tier filter (used when Tier is empty/"any")
+	Category     string
 	PlayAnywhere *bool
 	Cloud        *bool
 
@@ -41,18 +55,21 @@ type FilterCriteria struct {
 
 // DigestSection is one filtered, capped section ready to render.
 type DigestSection struct {
+	Service      string
 	Kind         string
 	Games        []Game
 	TotalMatched int
+	AllMatched   []Game // full matched slice before MaxItems cap, used for tier summary counts
 }
 
 // FilteredDigest is the output of ApplyFilters across all requested sections.
 type FilteredDigest struct {
 	Sections []DigestSection
+	Warnings []string
 	Criteria FilterCriteria
 }
 
-// TotalShown returns the number of games included across all sections (after MaxItems caps).
+// TotalShown returns the number of games remaining after MaxItems caps.
 func (d FilteredDigest) TotalShown() int {
 	n := 0
 	for _, s := range d.Sections {
@@ -74,7 +91,7 @@ func (d FilteredDigest) TotalMatched() int {
 // Accepted formats:
 //   - "YYYY-MM-DD" (calendar date in loc)
 //   - "today" (today in loc)
-//   - "month" / "this-month" (1st of current month in loc)
+//   - "month" / "this-month" (1st or last day of current month in loc)
 //   - "Nd" (e.g. "7d", "30d"): N days ago for since, or N days ahead for until
 //   - "Nw" (e.g. "2w"): N weeks ago for since, or N weeks ahead for until
 func ParseDateBound(raw string, now time.Time, loc *time.Location, isEnd bool) (time.Time, error) {
@@ -87,7 +104,7 @@ func ParseDateBound(raw string, now time.Time, loc *time.Location, isEnd bool) (
 	}
 
 	localNow := now.In(loc)
-	dayStart := func(y int, m time.Month, d int) time.Time {
+	dayBound := func(y int, m time.Month, d int) time.Time {
 		if isEnd {
 			return time.Date(y, m, d, 23, 59, 59, int(time.Second-time.Nanosecond), loc)
 		}
@@ -96,19 +113,18 @@ func ParseDateBound(raw string, now time.Time, loc *time.Location, isEnd bool) (
 
 	switch s {
 	case "today":
-		return dayStart(localNow.Year(), localNow.Month(), localNow.Day()), nil
+		return dayBound(localNow.Year(), localNow.Month(), localNow.Day()), nil
 	case "month", "this-month":
 		if isEnd {
-			// Last day of current month.
 			firstNext := time.Date(localNow.Year(), localNow.Month()+1, 1, 0, 0, 0, 0, loc)
 			last := firstNext.AddDate(0, 0, -1)
-			return dayStart(last.Year(), last.Month(), last.Day()), nil
+			return dayBound(last.Year(), last.Month(), last.Day()), nil
 		}
-		return dayStart(localNow.Year(), localNow.Month(), 1), nil
+		return dayBound(localNow.Year(), localNow.Month(), 1), nil
 	}
 
 	if t, err := time.ParseInLocation("2006-01-02", s, loc); err == nil {
-		return dayStart(t.Year(), t.Month(), t.Day()), nil
+		return dayBound(t.Year(), t.Month(), t.Day()), nil
 	}
 
 	if strings.HasSuffix(s, "d") || strings.HasSuffix(s, "w") {
@@ -126,25 +142,15 @@ func ParseDateBound(raw string, now time.Time, loc *time.Location, isEnd bool) (
 			} else {
 				target = localNow.AddDate(0, 0, -days)
 			}
-			return dayStart(target.Year(), target.Month(), target.Day()), nil
+			return dayBound(target.Year(), target.Month(), target.Day()), nil
 		}
 	}
 
 	return time.Time{}, fmt.Errorf("invalid date %q: use YYYY-MM-DD, today, month, 7d, or 2w", raw)
 }
 
-// sectionOrder defines display order of sections in a digest.
-var sectionOrder = []string{
-	ListAdded,
-	ListComing,
-	ListLeaving,
-	ListEAPlay,
-	ListUbisoft,
-	ListRiot,
-}
-
-// ApplyFilters filters a Snapshot according to criteria and optional per-list
-// seen Store ID sets.
+// ApplyFilters filters a Snapshot according to criteria and optional per-section
+// seen item ID sets.
 func ApplyFilters(snap *Snapshot, criteria FilterCriteria, seenByKind map[string]map[string]bool, now time.Time, loc *time.Location) FilteredDigest {
 	if loc == nil {
 		loc = time.UTC
@@ -153,21 +159,9 @@ func ApplyFilters(snap *Snapshot, criteria FilterCriteria, seenByKind map[string
 	if snap == nil {
 		return out
 	}
+	out.Warnings = append([]string(nil), snap.Warnings...)
 
-	var kinds []string
-	switch criteria.List {
-	case "", ListAll:
-		kinds = append(kinds, ListAdded)
-		if criteria.IncludeComingSoon {
-			kinds = append(kinds, ListComing)
-		}
-		if criteria.IncludeLeavingSoon {
-			kinds = append(kinds, ListLeaving)
-		}
-	default:
-		kinds = []string{criteria.List}
-	}
-
+	kinds := orderedSectionsForCriteria(criteria)
 	for _, kind := range kinds {
 		games := snap.Sections[kind]
 		if len(games) == 0 {
@@ -179,10 +173,10 @@ func ApplyFilters(snap *Snapshot, criteria FilterCriteria, seenByKind map[string
 
 		var matched []Game
 		for _, g := range games {
-			if criteria.OnlyUnseen && anyStoreIDSeen(g, seen) {
+			if criteria.OnlyUnseen && anyItemIDSeen(g, seen) {
 				continue
 			}
-			if hasDateFilter && !matchesDateWindow(kind, g, since, until) {
+			if hasDateFilter && !matchesDateWindow(kind, g, since, until, now, loc) {
 				continue
 			}
 			if !matchesAttributes(g, criteria) {
@@ -195,16 +189,65 @@ func ApplyFilters(snap *Snapshot, criteria FilterCriteria, seenByKind map[string
 			continue
 		}
 		total := len(matched)
-		if criteria.MaxItems > 0 && len(matched) > criteria.MaxItems {
-			matched = matched[:criteria.MaxItems]
+		shown := matched
+		if criteria.MaxItems > 0 && len(shown) > criteria.MaxItems {
+			shown = shown[:criteria.MaxItems]
 		}
 		out.Sections = append(out.Sections, DigestSection{
+			Service:      SectionService(kind),
 			Kind:         kind,
-			Games:        matched,
+			Games:        shown,
 			TotalMatched: total,
+			AllMatched:   matched,
 		})
 	}
 	return out
+}
+
+func orderedSectionsForCriteria(c FilterCriteria) []string {
+	switch c.List {
+	case ListXboxAdded:
+		return []string{SectionXboxAdded}
+	case ListXboxComing:
+		return []string{SectionXboxComing}
+	case ListXboxLeaving:
+		return []string{SectionXboxLeaving}
+	case ListXboxEAPlay:
+		return []string{SectionXboxEAPlay}
+	case ListXboxUbisoft:
+		return []string{SectionXboxUbisoft}
+	case ListXboxRiot:
+		return []string{SectionXboxRiot}
+	case ListPSMonthly:
+		return []string{SectionPSMonthly}
+	case ListPSCatalog:
+		return []string{SectionPSCatalog}
+	case ListPSClassics:
+		return []string{SectionPSClassics}
+	case ListPSUbisoft:
+		return []string{SectionPSUbisoft}
+	case ListPSTrials:
+		return []string{SectionPSTrials}
+	}
+
+	wantXbox, wantPS := requestedServices(c.Services, c.List)
+	var kinds []string
+	if wantXbox {
+		kinds = append(kinds, SectionXboxAdded)
+		if c.IncludeComingSoon {
+			kinds = append(kinds, SectionXboxComing)
+		}
+		if c.IncludeLeavingSoon {
+			kinds = append(kinds, SectionXboxLeaving)
+		}
+	}
+	if wantPS {
+		kinds = append(kinds, SectionPSMonthly, SectionPSCatalog, SectionPSClassics)
+		if c.IncludePSTrials {
+			kinds = append(kinds, SectionPSTrials)
+		}
+	}
+	return kinds
 }
 
 func effectiveDateWindow(kind string, c FilterCriteria, now time.Time, loc *time.Location) (time.Time, time.Time) {
@@ -219,30 +262,34 @@ func effectiveDateWindow(kind string, c FilterCriteria, now time.Time, loc *time
 	todayEnd := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 23, 59, 59, int(time.Second-time.Nanosecond), loc)
 
 	switch kind {
-	case ListComing, ListLeaving:
-		end := todayEnd.AddDate(0, 0, c.Days)
-		return todayStart, end
+	case SectionXboxComing, SectionXboxLeaving:
+		return todayStart, todayEnd.AddDate(0, 0, c.Days)
 	default:
-		start := todayStart.AddDate(0, 0, -c.Days)
-		return start, todayEnd
+		return todayStart.AddDate(0, 0, -c.Days), todayEnd
 	}
 }
 
-func relevantDate(kind string, g Game) time.Time {
+func relevantDate(kind string, g Game, now time.Time, loc *time.Location) time.Time {
 	switch kind {
-	case ListAdded:
+	case SectionXboxAdded:
 		return g.JoinDate
-	case ListComing:
+	case SectionXboxComing:
 		return g.ComingDate
-	case ListLeaving:
+	case SectionXboxLeaving:
 		return g.LeaveDate
+	case SectionPSMonthly:
+		// Sony's monthly list is always the current calendar month's lineup,
+		// so use the 1st of the current month rather than the game's original
+		// store release year.
+		localNow := now.In(loc)
+		return time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, loc)
 	default:
 		return g.ReleaseDate
 	}
 }
 
-func matchesDateWindow(kind string, g Game, since, until time.Time) bool {
-	d := relevantDate(kind, g)
+func matchesDateWindow(kind string, g Game, since, until, now time.Time, loc *time.Location) bool {
+	d := relevantDate(kind, g, now, loc)
 	if d.IsZero() {
 		return false
 	}
@@ -255,14 +302,14 @@ func matchesDateWindow(kind string, g Game, since, until time.Time) bool {
 	return true
 }
 
-func anyStoreIDSeen(g Game, seen map[string]bool) bool {
+func anyItemIDSeen(g Game, seen map[string]bool) bool {
 	if len(seen) == 0 {
 		return false
 	}
-	if seen[g.StoreID] {
+	if seen[g.ItemID] {
 		return true
 	}
-	for _, id := range g.StoreIDs {
+	for _, id := range g.ItemIDs {
 		if seen[id] {
 			return true
 		}
@@ -271,6 +318,26 @@ func anyStoreIDSeen(g Game, seen map[string]bool) bool {
 }
 
 func matchesAttributes(g Game, c FilterCriteria) bool {
+	switch c.PlatformFilter {
+	case "", PlatformFilterAny:
+	case PlatformFilterPC:
+		if !g.OnPC {
+			return false
+		}
+	case PlatformFilterXbox:
+		if !g.OnXbox {
+			return false
+		}
+	case PlatformFilterPS5:
+		if !g.OnPS5 {
+			return false
+		}
+	case PlatformFilterPS4:
+		if !g.OnPS4 {
+			return false
+		}
+	}
+
 	switch c.Multiplayer {
 	case "", MultiplayerAny:
 	case MultiplayerCoop:
@@ -291,7 +358,16 @@ func matchesAttributes(g Game, c FilterCriteria) bool {
 		}
 	}
 
-	if c.Tier != "" && c.Tier != "any" && !g.MatchesTier(c.Tier) {
+	// Tier filter: an explicit combined Tier overrides per-service defaults.
+	effectiveTier := c.Tier
+	if effectiveTier == "" || effectiveTier == TierFilterAny {
+		if g.Service == ServiceXbox {
+			effectiveTier = c.XboxTier
+		} else if g.Service == ServicePlayStation {
+			effectiveTier = c.PSTier
+		}
+	}
+	if effectiveTier != "" && effectiveTier != TierFilterAny && !g.MatchesTier(effectiveTier) {
 		return false
 	}
 

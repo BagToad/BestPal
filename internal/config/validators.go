@@ -81,13 +81,13 @@ func ValidateCollectionName(s string) error {
 	return nil
 }
 
-// GamePassMinScheduleGap prevents misconfigured cron expressions from polling
-// upstream endpoints every minute.
-const GamePassMinScheduleGap = 15 * time.Minute
+// GameSubsMinScheduleGap prevents misconfigured cron expressions from polling
+// upstream endpoints too frequently.
+const GameSubsMinScheduleGap = 15 * time.Minute
 
 // ValidateCron accepts a standard 5-field cron expression or descriptor
-// (e.g. "0 17 * * 2", "@daily", "@weekly") that runs no more often than every
-// 15 minutes.
+// (e.g. "0 17 * * 2", "@daily", "@weekly") that matches valid calendar dates
+// and never fires twice within GameSubsMinScheduleGap across a multi-day span.
 func ValidateCron(s string) error {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -98,13 +98,26 @@ func ValidateCron(s string) error {
 		return fmt.Errorf("must be a 5-field cron expression like 0 17 * * 2 or @weekly")
 	}
 	ref := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	n1 := sched.Next(ref)
-	if n1.IsZero() {
+	prev := sched.Next(ref)
+	if prev.IsZero() {
 		return fmt.Errorf("cron expression never matches a valid date")
 	}
-	n2 := sched.Next(n1)
-	if !n2.IsZero() && n2.Sub(n1) < GamePassMinScheduleGap {
-		return fmt.Errorf("must run at most once every %s", GamePassMinScheduleGap)
+	// Sample consecutive occurrences across a full week (up to 700 runs) so
+	// uneven lists like "0,1,30 * * * *" or midnight wrap-arounds like
+	// "55 23 * * *" + "0 0 * * *" are caught.
+	horizon := prev.Add(8 * 24 * time.Hour)
+	for range 700 {
+		next := sched.Next(prev)
+		if next.IsZero() {
+			break
+		}
+		if next.Sub(prev) < GameSubsMinScheduleGap {
+			return fmt.Errorf("must run at most once every %s", GameSubsMinScheduleGap)
+		}
+		if next.After(horizon) {
+			break
+		}
+		prev = next
 	}
 	return nil
 }

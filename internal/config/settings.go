@@ -111,17 +111,21 @@ const (
 	KeySquadsPlatformSwitchRoleID = "squads_platform_switch_role_id"
 	KeySquadsPlatformMobileRoleID = "squads_platform_mobile_role_id"
 
-	KeyGamePassEnabled            = "gamepass_enabled"
-	KeyGamePassChannelID          = "gamepass_channel_id"
-	KeyGamePassSchedule           = "gamepass_schedule"
-	KeyGamePassTimezone           = "gamepass_timezone"
-	KeyGamePassPlatforms          = "gamepass_platforms"
-	KeyGamePassIncludeComingSoon  = "gamepass_include_coming_soon"
-	KeyGamePassIncludeLeavingSoon = "gamepass_include_leaving_soon"
-	KeyGamePassMarket             = "gamepass_market"
-	KeyGamePassLanguage           = "gamepass_language"
-	KeyGamePassMultiplayerOnly    = "gamepass_multiplayer_only"
-	KeyGamePassMaxItems           = "gamepass_max_items"
+	KeyGameSubsEnabled            = "gamesubs_enabled"
+	KeyGameSubsChannelID          = "gamesubs_channel_id"
+	KeyGameSubsSchedule           = "gamesubs_schedule"
+	KeyGameSubsTimezone           = "gamesubs_timezone"
+	KeyGameSubsServices           = "gamesubs_services"
+	KeyGameSubsXboxPlatforms      = "gamesubs_xbox_platforms"
+	KeyGameSubsXboxTier           = "gamesubs_xbox_tier"
+	KeyGameSubsPSTier             = "gamesubs_ps_tier"
+	KeyGameSubsIncludeComingSoon  = "gamesubs_include_coming_soon"
+	KeyGameSubsIncludeLeavingSoon = "gamesubs_include_leaving_soon"
+	KeyGameSubsIncludePSTrials    = "gamesubs_include_ps_trials"
+	KeyGameSubsMultiplayerOnly    = "gamesubs_multiplayer_only"
+	KeyGameSubsMarket             = "gamesubs_market"
+	KeyGameSubsLanguage           = "gamesubs_language"
+	KeyGameSubsMaxItems           = "gamesubs_max_items"
 )
 
 // Kind is the value type of a setting. The config panel maps each Kind onto the
@@ -157,7 +161,7 @@ const (
 	CategoryAdvent       Category = "Advent Calendar"
 	CategorySlidePuzzle  Category = "Slide Puzzle"
 	CategorySquads       Category = "Squads"
-	CategoryGamePass     Category = "Game Pass"
+	CategoryGameSubs     Category = "Game Subscriptions"
 	CategoryMisc         Category = "Moderation & Misc"
 )
 
@@ -174,7 +178,7 @@ var categoryOrder = []Category{
 	CategoryAdvent,
 	CategorySlidePuzzle,
 	CategorySquads,
-	CategoryGamePass,
+	CategoryGameSubs,
 	CategoryMisc,
 }
 

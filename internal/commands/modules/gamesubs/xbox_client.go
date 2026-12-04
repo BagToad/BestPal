@@ -1,4 +1,4 @@
-package gamepass
+package gamesubs
 
 import (
 	"bytes"
@@ -18,30 +18,10 @@ import (
 )
 
 const (
-	defaultCatalogBaseURL        = "https://catalog.gamepass.com"
+	defaultXboxCatalogBaseURL    = "https://catalog.gamepass.com"
 	defaultDisplayCatalogBaseURL = "https://displaycatalog.mp.microsoft.com"
-	hydrationBatchSize           = 50
-	displayCatalogBatchSize      = 50
-)
-
-// List kinds for requests, sections, and SQLite seen tracking.
-const (
-	ListAll     = "all"
-	ListAdded   = "added"
-	ListComing  = "coming"
-	ListLeaving = "leaving"
-	ListEAPlay  = "ea-play"
-	ListUbisoft = "ubisoft"
-	ListRiot    = "riot"
-)
-
-// Game Pass subscription tiers extracted from DisplayCatalog remediations.
-const (
-	TierUltimate  = "ultimate"
-	TierPC        = "pc"
-	TierPremium   = "premium"
-	TierEssential = "essential"
-	TierEAPlay    = "ea-play"
+	xboxHydrationBatchSize       = 50
+	xboxDisplayCatalogBatchSize  = 50
 )
 
 // Microsoft Game Pass catalog SIGL GUIDs.
@@ -60,165 +40,46 @@ const (
 	siglPCRiot    = "7008e21d-2b70-4fab-b6dc-a220ebae001f"
 )
 
-var subscriptionTierByBigID = map[string]string{
-	"CFQ7TTC0KHS0": TierUltimate,
-	"CFQ7TTC0K6L8": TierUltimate, // Console/Ultimate entitlement
-	"CFQ7TTC0KGQ8": TierPC,
-	"CFQ7TTC0P85B": TierPremium,
-	"CFQ7TTC0K5DJ": TierEssential,
-	"CFQ7TTC0K5DH": TierEAPlay,
+var xboxTierByBigID = map[string]string{
+	"CFQ7TTC0K5DJ": XboxTierEssential,
+	"CFQ7TTC0P85B": XboxTierPremium,
+	"CFQ7TTC0KHS0": XboxTierUltimate,
+	"CFQ7TTC0K6L8": XboxTierUltimate, // Console entitlement carried by Ultimate
+	"CFQ7TTC0KGQ8": XboxTierPC,
+	"CFQ7TTC0K5DH": XboxTierEAPlay,
 }
 
 var cfqBigIDRe = regexp.MustCompile(`CFQ7TTC0[A-Z0-9]+`)
 
-// Game is a normalized, deduplicated Game Pass title ready for filtering and rendering.
-type Game struct {
-	StoreID         string   // primary Microsoft Store BigId (used for store link)
-	StoreIDs        []string // all Store BigIds merged into this entry (console + PC siblings)
-	Title           string
-	Developer       string
-	Publisher       string
-	Categories      []string
-	OnPC            bool
-	OnXbox          bool
-	Cloud           bool
-	PlayAnywhere    bool
-	IsEAPlay        bool
-	Tiers           []string
-	HasOnlineCoop   bool
-	HasLocalCoop    bool
-	HasOnlineMP     bool
-	HasLocalMP      bool
-	HasCrossPlay    bool
-	HasSinglePlayer bool
-	JoinDate        time.Time // date added to Game Pass (from ConsoleComingSoonDate / PCComingSoonDate)
-	ComingDate      time.Time // date scheduled to join Game Pass
-	LeaveDate       time.Time // exit date (only populated for Leaving Soon entries)
-	ReleaseDate     time.Time // OriginalReleaseDate
-	ImageURL        string
-}
-
-// StoreURL returns the auto-localizing Xbox Store URL for this game.
-func (g Game) StoreURL() string {
-	return "https://www.xbox.com/games/store/-/" + g.StoreID
-}
-
-// HasMultiplayer reports whether the game supports any co-op or multiplayer mode.
-func (g Game) HasMultiplayer() bool {
-	return g.HasOnlineCoop || g.HasLocalCoop || g.HasOnlineMP || g.HasLocalMP || g.HasCrossPlay
-}
-
-// HasCoop reports whether the game supports online or local co-op.
-func (g Game) HasCoop() bool {
-	return g.HasOnlineCoop || g.HasLocalCoop
-}
-
-// MatchesTier reports whether the game is playable on the requested Game Pass tier.
-func (g Game) MatchesTier(tier string) bool {
-	if tier == "" || tier == "any" {
-		return true
-	}
-	if tier == TierUltimate {
-		// Ultimate includes Console, PC, Premium, Essential, and EA Play.
-		return len(g.Tiers) > 0 || g.IsEAPlay
-	}
-	if tier == TierEAPlay && g.IsEAPlay {
-		return true
-	}
-	return slices.Contains(g.Tiers, tier)
-}
-
-// MultiplayerTags returns concise human-readable co-op/multiplayer labels.
-func (g Game) MultiplayerTags() []string {
-	var tags []string
-	switch {
-	case g.HasOnlineCoop && g.HasLocalCoop:
-		tags = append(tags, "Online & Local Co-op")
-	case g.HasOnlineCoop:
-		tags = append(tags, "Online Co-op")
-	case g.HasLocalCoop:
-		tags = append(tags, "Local Co-op")
-	}
-	switch {
-	case g.HasOnlineMP && g.HasLocalMP:
-		tags = append(tags, "Online & Local Multiplayer")
-	case g.HasOnlineMP && !g.HasOnlineCoop:
-		tags = append(tags, "Online Multiplayer")
-	case g.HasOnlineMP:
-		tags = append(tags, "Multiplayer")
-	case g.HasLocalMP && !g.HasLocalCoop:
-		tags = append(tags, "Local Multiplayer")
-	}
-	if g.HasCrossPlay {
-		tags = append(tags, "Cross-play")
-	}
-	return tags
-}
-
-// PlatformBadges returns concise platform tags for rendering.
-func (g Game) PlatformBadges() []string {
-	var out []string
-	if g.OnPC {
-		out = append(out, "PC")
-	}
-	if g.OnXbox {
-		out = append(out, "Xbox")
-	}
-	if g.Cloud {
-		out = append(out, "Cloud")
-	}
-	return out
-}
-
-// FetchRequest specifies which Microsoft Game Pass catalog lists to fetch and hydrate.
-type FetchRequest struct {
-	List               string // all, added, coming, leaving, ea-play, ubisoft, riot
-	Platforms          string // both, pc, console
-	IncludeComingSoon  bool   // applies when List == "all"
-	IncludeLeavingSoon bool   // applies when List == "all"
-	Market             string
-	Language           string
-	RequireCloud       bool // fail instead of degrading if RemoteLowJade0 fails
-	RequireTiers       bool // fail instead of degrading if DisplayCatalog fails
-}
-
-// Snapshot holds hydrated, deduplicated games grouped by section kind.
-type Snapshot struct {
-	Sections map[string][]Game // keyed by ListAdded, ListComing, ListLeaving, ListEAPlay, etc.
-}
-
-// CatalogFetcher is the interface Module uses to fetch live Game Pass data.
-type CatalogFetcher interface {
-	FetchSnapshot(ctx context.Context, req FetchRequest) (*Snapshot, error)
-}
-
-// Client talks directly to Microsoft's public Game Pass catalog and DisplayCatalog APIs.
-type Client struct {
+// XboxClient talks to Microsoft's Game Pass catalog and DisplayCatalog APIs.
+type XboxClient struct {
 	httpClient            *http.Client
 	catalogBaseURL        string
 	displayCatalogBaseURL string
 }
 
-// NewClient constructs a Game Pass API client with sensible timeouts.
-func NewClient() *Client {
-	return &Client{
-		httpClient:            &http.Client{Timeout: 20 * time.Second},
-		catalogBaseURL:        defaultCatalogBaseURL,
+// NewXboxClient constructs an Xbox Game Pass API client.
+func NewXboxClient(httpClient *http.Client) *XboxClient {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 20 * time.Second}
+	}
+	return &XboxClient{
+		httpClient:            httpClient,
+		catalogBaseURL:        defaultXboxCatalogBaseURL,
 		displayCatalogBaseURL: defaultDisplayCatalogBaseURL,
 	}
 }
 
-type siglEntry struct {
+type xboxSIGLEntry struct {
 	ID string `json:"id"`
 }
 
-type hydratedProduct struct {
+type xboxHydratedProduct struct {
 	StoreID               string   `json:"StoreId"`
 	ProductTitle          string   `json:"ProductTitle"`
 	DeveloperName         string   `json:"DeveloperName"`
 	PublisherName         string   `json:"PublisherName"`
 	Categories            []string `json:"Categories"`
-	AllowedPlatforms      []string `json:"AllowedPlatforms"`
 	Attributes            []struct {
 		Name string `json:"Name"`
 	} `json:"Attributes"`
@@ -238,7 +99,7 @@ type hydratedProduct struct {
 	} `json:"ImageHero"`
 }
 
-type cloudProduct struct {
+type xboxCloudProduct struct {
 	StoreID       string `json:"StoreId"`
 	XCloudTitleID string `json:"XCloudTitleId"`
 	Streamability *struct {
@@ -246,29 +107,30 @@ type cloudProduct struct {
 	} `json:"Streamability"`
 }
 
-type displayCatalogInfo struct {
+type xboxDCInfo struct {
 	Tiers     []string
 	LeaveDate time.Time
 }
 
-// FetchSnapshot fetches the requested SIGL lists, hydrates product metadata in
-// parallel, enriches cloud/tier/exit-date details, and deduplicates sibling editions.
-func (c *Client) FetchSnapshot(ctx context.Context, req FetchRequest) (*Snapshot, error) {
-	if req.List == "" {
-		req.List = ListAll
+// Fetch fetches the requested Xbox Game Pass sections, hydrates console/PC
+// metadata + cloud + DisplayCatalog tier/leave dates in parallel, and merges
+// sibling console/PC editions.
+func (c *XboxClient) Fetch(ctx context.Context, req FetchRequest) (map[string][]Game, error) {
+	platforms := req.XboxPlatforms
+	if platforms == "" {
+		platforms = config.GameSubsXboxPlatformsBoth
 	}
-	if req.Platforms == "" {
-		req.Platforms = config.GamePassPlatformsBoth
+	market := req.Market
+	if market == "" {
+		market = config.GameSubsDefaultMarket
 	}
-	if req.Market == "" {
-		req.Market = config.GamePassDefaultMarket
-	}
-	if req.Language == "" {
-		req.Language = config.GamePassDefaultLanguage
+	lang := req.Language
+	if lang == "" {
+		lang = config.GameSubsDefaultLanguage
 	}
 
-	wantCon := req.Platforms != config.GamePassPlatformsPC
-	wantPC := req.Platforms != config.GamePassPlatformsConsole
+	wantCon := platforms != config.GameSubsXboxPlatformsPC
+	wantPC := platforms != config.GameSubsXboxPlatformsConsole
 
 	type siglTarget struct {
 		section string
@@ -286,48 +148,47 @@ func (c *Client) FetchSnapshot(ctx context.Context, req FetchRequest) (*Snapshot
 	}
 
 	switch req.List {
-	case ListAll:
-		addPair(ListAdded, siglConsoleAdded, siglPCAdded)
+	case "", ListDigest:
+		addPair(SectionXboxAdded, siglConsoleAdded, siglPCAdded)
 		if req.IncludeComingSoon {
-			addPair(ListComing, siglConsoleComing, siglPCComing)
+			addPair(SectionXboxComing, siglConsoleComing, siglPCComing)
 		}
 		if req.IncludeLeavingSoon {
-			addPair(ListLeaving, siglConsoleLeaving, siglPCLeaving)
+			addPair(SectionXboxLeaving, siglConsoleLeaving, siglPCLeaving)
 		}
-	case ListAdded:
-		addPair(ListAdded, siglConsoleAdded, siglPCAdded)
-	case ListComing:
-		addPair(ListComing, siglConsoleComing, siglPCComing)
-	case ListLeaving:
-		addPair(ListLeaving, siglConsoleLeaving, siglPCLeaving)
-	case ListEAPlay:
-		addPair(ListEAPlay, siglConsoleEAPlay, siglPCEAPlay)
-	case ListUbisoft:
-		addPair(ListUbisoft, siglConsoleUbisoft, siglPCUbisoft)
-	case ListRiot:
-		addPair(ListRiot, "", siglPCRiot)
+	case ListXboxAdded:
+		addPair(SectionXboxAdded, siglConsoleAdded, siglPCAdded)
+	case ListXboxComing:
+		addPair(SectionXboxComing, siglConsoleComing, siglPCComing)
+	case ListXboxLeaving:
+		addPair(SectionXboxLeaving, siglConsoleLeaving, siglPCLeaving)
+	case ListXboxEAPlay:
+		addPair(SectionXboxEAPlay, siglConsoleEAPlay, siglPCEAPlay)
+	case ListXboxUbisoft:
+		addPair(SectionXboxUbisoft, siglConsoleUbisoft, siglPCUbisoft)
+	case ListXboxRiot:
+		addPair(SectionXboxRiot, "", siglPCRiot)
 	default:
-		return nil, fmt.Errorf("unknown gamepass list %q", req.List)
+		return map[string][]Game{}, nil
 	}
 
 	if len(targets) == 0 {
-		return &Snapshot{Sections: map[string][]Game{}}, nil
+		return map[string][]Game{}, nil
 	}
 
-	// Step 1: Fetch all required SIGLs in parallel.
-	type siglResult struct {
+	type siglRes struct {
 		target siglTarget
 		ids    []string
 		err    error
 	}
-	results := make([]siglResult, len(targets))
+	results := make([]siglRes, len(targets))
 	var wg sync.WaitGroup
 	for i, tgt := range targets {
 		wg.Add(1)
 		go func(idx int, t siglTarget) {
 			defer wg.Done()
-			ids, err := c.fetchSIGL(ctx, t.guid, req.Market, req.Language)
-			results[idx] = siglResult{target: t, ids: ids, err: err}
+			ids, err := c.fetchSIGL(ctx, t.guid, market, lang)
+			results[idx] = siglRes{target: t, ids: ids, err: err}
 		}(i, tgt)
 	}
 	wg.Wait()
@@ -337,16 +198,23 @@ func (c *Client) FetchSnapshot(ctx context.Context, req FetchRequest) (*Snapshot
 	conUnique := map[string]bool{}
 	pcUnique := map[string]bool{}
 	allUnique := map[string]bool{}
-	var conIDs, pcIDs, allIDs []string
+	dcUnique := map[string]bool{}
+	var conIDs, pcIDs, allIDs, dcIDs []string
 
 	for _, res := range results {
 		if res.err != nil {
-			return nil, fmt.Errorf("fetch %s list: %w", res.target.section, res.err)
+			return nil, fmt.Errorf("xbox fetch %s: %w", res.target.section, res.err)
 		}
 		for _, id := range res.ids {
 			if !allUnique[id] {
 				allUnique[id] = true
 				allIDs = append(allIDs, id)
+			}
+			// Always fetch DisplayCatalog for live sections so every game shows
+			// its exact tier badge; Coming Soon items have empty remediations.
+			if res.target.section != SectionXboxComing && !dcUnique[id] {
+				dcUnique[id] = true
+				dcIDs = append(dcIDs, id)
 			}
 			if res.target.isPC {
 				if !pcUnique[id] {
@@ -368,15 +236,14 @@ func (c *Client) FetchSnapshot(ctx context.Context, req FetchRequest) (*Snapshot
 	}
 
 	if len(allIDs) == 0 {
-		return &Snapshot{Sections: map[string][]Game{}}, nil
+		return map[string][]Game{}, nil
 	}
 
-	// Step 2: Hydrate console details, PC details, cloud info, and DisplayCatalog in parallel.
 	var (
-		conMeta   map[string]hydratedProduct
-		pcMeta    map[string]hydratedProduct
-		cloudMeta map[string]cloudProduct
-		dcMeta    map[string]displayCatalogInfo
+		conMeta   map[string]xboxHydratedProduct
+		pcMeta    map[string]xboxHydratedProduct
+		cloudMeta map[string]xboxCloudProduct
+		dcMeta    map[string]xboxDCInfo
 		conErr    error
 		pcErr     error
 		cloudErr  error
@@ -388,59 +255,51 @@ func (c *Client) FetchSnapshot(ctx context.Context, req FetchRequest) (*Snapshot
 		hwg.Add(1)
 		go func() {
 			defer hwg.Done()
-			conMeta, conErr = c.hydrateProducts(ctx, conIDs, "MobileDetailsForConsole", req.Market, req.Language)
+			conMeta, conErr = c.hydrateProducts(ctx, conIDs, "MobileDetailsForConsole", market, lang)
 		}()
 	}
 	if len(pcIDs) > 0 {
 		hwg.Add(1)
 		go func() {
 			defer hwg.Done()
-			pcMeta, pcErr = c.hydrateProducts(ctx, pcIDs, "MobileDetailsForPC", req.Market, req.Language)
+			pcMeta, pcErr = c.hydrateProducts(ctx, pcIDs, "MobileDetailsForPC", market, lang)
 		}()
 	}
 	hwg.Add(1)
 	go func() {
 		defer hwg.Done()
-		cloudMeta, cloudErr = c.hydrateCloud(ctx, allIDs, req.Market, req.Language)
+		cloudMeta, cloudErr = c.hydrateCloud(ctx, allIDs, market, lang)
 	}()
-
-	var dcIDs []string
-	if req.RequireTiers {
-		dcIDs = allIDs
-	} else {
-		dcIDs = mergeStrings(sectionConIDs[ListLeaving], sectionPCIDs[ListLeaving])
-	}
 	if len(dcIDs) > 0 {
 		hwg.Add(1)
 		go func() {
 			defer hwg.Done()
-			dcMeta, dcErr = c.fetchDisplayCatalog(ctx, dcIDs, req.Market, req.Language)
+			dcMeta, dcErr = c.fetchDisplayCatalog(ctx, dcIDs, market, lang)
 		}()
 	}
 	hwg.Wait()
 
 	if conErr != nil {
-		return nil, fmt.Errorf("hydrate console products: %w", conErr)
+		return nil, fmt.Errorf("xbox hydrate console: %w", conErr)
 	}
 	if pcErr != nil {
-		return nil, fmt.Errorf("hydrate pc products: %w", pcErr)
+		return nil, fmt.Errorf("xbox hydrate pc: %w", pcErr)
 	}
 	if cloudErr != nil && req.RequireCloud {
-		return nil, fmt.Errorf("hydrate cloud status: %w", cloudErr)
+		return nil, fmt.Errorf("xbox hydrate cloud: %w", cloudErr)
 	}
-	if dcErr != nil && req.RequireTiers {
-		return nil, fmt.Errorf("fetch display catalog tiers: %w", dcErr)
+	if dcErr != nil && req.RequireXboxTiers {
+		return nil, fmt.Errorf("xbox displaycatalog tiers: %w", dcErr)
 	}
 
-	// Step 3: Assemble and deduplicate each section.
 	sections := map[string][]Game{}
-	seenSections := map[string]bool{}
+	seenSec := map[string]bool{}
 	for _, tgt := range targets {
-		if seenSections[tgt.section] {
+		if seenSec[tgt.section] {
 			continue
 		}
-		seenSections[tgt.section] = true
-		sections[tgt.section] = buildSection(
+		seenSec[tgt.section] = true
+		sections[tgt.section] = buildXboxSection(
 			tgt.section,
 			sectionConIDs[tgt.section],
 			sectionPCIDs[tgt.section],
@@ -450,11 +309,10 @@ func (c *Client) FetchSnapshot(ctx context.Context, req FetchRequest) (*Snapshot
 			dcMeta,
 		)
 	}
-
-	return &Snapshot{Sections: sections}, nil
+	return sections, nil
 }
 
-func (c *Client) fetchSIGL(ctx context.Context, guid, market, language string) ([]string, error) {
+func (c *XboxClient) fetchSIGL(ctx context.Context, guid, market, language string) ([]string, error) {
 	u := fmt.Sprintf("%s/sigls/v2?id=%s&language=%s&market=%s",
 		strings.TrimRight(c.catalogBaseURL, "/"),
 		url.QueryEscape(guid),
@@ -477,7 +335,7 @@ func (c *Client) fetchSIGL(ctx context.Context, guid, market, language string) (
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, trimSnippet(body))
 	}
-	var entries []siglEntry
+	var entries []xboxSIGLEntry
 	if err := json.Unmarshal(body, &entries); err != nil {
 		return nil, fmt.Errorf("decode sigl: %w", err)
 	}
@@ -493,10 +351,10 @@ func (c *Client) fetchSIGL(ctx context.Context, guid, market, language string) (
 	return ids, nil
 }
 
-func (c *Client) hydrateProducts(ctx context.Context, ids []string, hydration, market, language string) (map[string]hydratedProduct, error) {
-	out := make(map[string]hydratedProduct, len(ids))
-	for start := 0; start < len(ids); start += hydrationBatchSize {
-		end := min(start+hydrationBatchSize, len(ids))
+func (c *XboxClient) hydrateProducts(ctx context.Context, ids []string, hydration, market, language string) (map[string]xboxHydratedProduct, error) {
+	out := make(map[string]xboxHydratedProduct, len(ids))
+	for start := 0; start < len(ids); start += xboxHydrationBatchSize {
+		end := min(start+xboxHydrationBatchSize, len(ids))
 		batch := ids[start:end]
 		u := fmt.Sprintf("%s/products?market=%s&language=%s&hydration=%s",
 			strings.TrimRight(c.catalogBaseURL, "/"),
@@ -526,7 +384,7 @@ func (c *Client) hydrateProducts(ctx context.Context, ids []string, hydration, m
 			return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, trimSnippet(body))
 		}
 		var parsed struct {
-			Products map[string]hydratedProduct `json:"Products"`
+			Products map[string]xboxHydratedProduct `json:"Products"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
 			return nil, fmt.Errorf("decode products (%s): %w", hydration, err)
@@ -538,10 +396,10 @@ func (c *Client) hydrateProducts(ctx context.Context, ids []string, hydration, m
 	return out, nil
 }
 
-func (c *Client) hydrateCloud(ctx context.Context, ids []string, market, language string) (map[string]cloudProduct, error) {
-	out := make(map[string]cloudProduct, len(ids))
-	for start := 0; start < len(ids); start += hydrationBatchSize {
-		end := min(start+hydrationBatchSize, len(ids))
+func (c *XboxClient) hydrateCloud(ctx context.Context, ids []string, market, language string) (map[string]xboxCloudProduct, error) {
+	out := make(map[string]xboxCloudProduct, len(ids))
+	for start := 0; start < len(ids); start += xboxHydrationBatchSize {
+		end := min(start+xboxHydrationBatchSize, len(ids))
 		batch := ids[start:end]
 		u := fmt.Sprintf("%s/products?market=%s&language=%s&hydration=RemoteLowJade0",
 			strings.TrimRight(c.catalogBaseURL, "/"),
@@ -570,7 +428,7 @@ func (c *Client) hydrateCloud(ctx context.Context, ids []string, market, languag
 			return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, trimSnippet(body))
 		}
 		var parsed struct {
-			Products map[string]cloudProduct `json:"Products"`
+			Products map[string]xboxCloudProduct `json:"Products"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
 			return nil, fmt.Errorf("decode cloud products: %w", err)
@@ -582,10 +440,10 @@ func (c *Client) hydrateCloud(ctx context.Context, ids []string, market, languag
 	return out, nil
 }
 
-func (c *Client) fetchDisplayCatalog(ctx context.Context, ids []string, market, language string) (map[string]displayCatalogInfo, error) {
-	out := make(map[string]displayCatalogInfo, len(ids))
-	for start := 0; start < len(ids); start += displayCatalogBatchSize {
-		end := min(start+displayCatalogBatchSize, len(ids))
+func (c *XboxClient) fetchDisplayCatalog(ctx context.Context, ids []string, market, language string) (map[string]xboxDCInfo, error) {
+	out := make(map[string]xboxDCInfo, len(ids))
+	for start := 0; start < len(ids); start += xboxDisplayCatalogBatchSize {
+		end := min(start+xboxDisplayCatalogBatchSize, len(ids))
 		batch := ids[start:end]
 		u := fmt.Sprintf("%s/v7.0/products?bigIds=%s&market=%s&languages=%s&MS-CV=DGU1mcuYo0WMMp+F.1",
 			strings.TrimRight(c.displayCatalogBaseURL, "/"),
@@ -621,17 +479,16 @@ func (c *Client) fetchDisplayCatalog(ctx context.Context, ids []string, market, 
 			return nil, fmt.Errorf("decode displaycatalog: %w", err)
 		}
 		for _, prod := range parsed.Products {
-			info := extractDisplayCatalogInfo(prod.DisplaySkuAvailabilities)
-			out[prod.ProductID] = info
+			out[prod.ProductID] = extractXboxDCInfo(prod.DisplaySkuAvailabilities)
 		}
 	}
 	return out, nil
 }
 
-func extractDisplayCatalogInfo(skus []struct {
+func extractXboxDCInfo(skus []struct {
 	Availabilities []json.RawMessage `json:"Availabilities"`
-}) displayCatalogInfo {
-	var info displayCatalogInfo
+}) xboxDCInfo {
+	var info xboxDCInfo
 	tierSeen := map[string]bool{}
 	for _, sku := range skus {
 		for _, raw := range sku.Availabilities {
@@ -657,7 +514,7 @@ func extractDisplayCatalogInfo(skus []struct {
 				continue
 			}
 			for _, id := range matches {
-				if tier, ok := subscriptionTierByBigID[id]; ok && !tierSeen[tier] {
+				if tier, ok := xboxTierByBigID[id]; ok && !tierSeen[tier] {
 					tierSeen[tier] = true
 					info.Tiers = append(info.Tiers, tier)
 				}
@@ -673,12 +530,12 @@ func extractDisplayCatalogInfo(skus []struct {
 	return info
 }
 
-func buildSection(
+func buildXboxSection(
 	section string,
 	conIDs, pcIDs []string,
-	conMeta, pcMeta map[string]hydratedProduct,
-	cloudMeta map[string]cloudProduct,
-	dcMeta map[string]displayCatalogInfo,
+	conMeta, pcMeta map[string]xboxHydratedProduct,
+	cloudMeta map[string]xboxCloudProduct,
+	dcMeta map[string]xboxDCInfo,
 ) []Game {
 	conSet := make(map[string]bool, len(conIDs))
 	for _, id := range conIDs {
@@ -689,7 +546,6 @@ func buildSection(
 		pcSet[id] = true
 	}
 
-	// Preserve list order: console list first, then PC-only entries in PC list order.
 	orderedIDs := make([]string, 0, len(conIDs)+len(pcIDs))
 	addedID := make(map[string]bool, len(conIDs)+len(pcIDs))
 	for _, id := range conIDs {
@@ -707,26 +563,29 @@ func buildSection(
 
 	var rawGames []Game
 	for _, id := range orderedIDs {
-		cm, hasCon := conMeta[id]
-		pm, hasPC := pcMeta[id]
+		// Only read metadata from platforms belonging to THIS section so a game
+		// that is Added on console and Coming Soon on PC keeps accurate per-section dates.
+		var cm, pm xboxHydratedProduct
+		var hasCon, hasPC bool
+		if conSet[id] {
+			cm, hasCon = conMeta[id]
+		}
+		if pcSet[id] {
+			pm, hasPC = pcMeta[id]
+		}
 		if !hasCon && !hasPC {
 			continue
 		}
-		primary := cm
-		if !hasCon {
-			primary = pm
-		}
-		title := strings.TrimSpace(primary.ProductTitle)
-		if title == "" {
-			title = strings.TrimSpace(pm.ProductTitle)
-		}
+
+		title := firstNonEmpty(cm.ProductTitle, pm.ProductTitle)
 		if title == "" {
 			continue
 		}
 
 		g := Game{
-			StoreID:      id,
-			StoreIDs:     []string{id},
+			Service:      ServiceXbox,
+			ItemID:       id,
+			ItemIDs:      []string{id},
 			Title:        title,
 			Developer:    firstNonEmpty(cm.DeveloperName, pm.DeveloperName),
 			Publisher:    firstNonEmpty(cm.PublisherName, pm.PublisherName),
@@ -736,22 +595,22 @@ func buildSection(
 			PlayAnywhere: cm.XPAEnabled || pm.XPAEnabled,
 			IsEAPlay:     cm.IsEAPlay || pm.IsEAPlay,
 			ReleaseDate:  earliestValidTime(parseCatalogTime(cm.OriginalReleaseDate), parseCatalogTime(pm.OriginalReleaseDate)),
+			StoreURL:     "https://www.xbox.com/games/store/-/" + id,
 			ImageURL:     normalizeImageURI(firstNonEmpty(cm.ImageTile.URI, pm.ImageTile.URI, cm.ImageHero.URI, pm.ImageHero.URI, cm.ImagePoster.URI, pm.ImagePoster.URI)),
 		}
 
 		conDate := parseCatalogTime(cm.ConsoleComingSoonDate)
 		pcDate := parseCatalogTime(pm.PCComingSoonDate)
 		switch section {
-		case ListAdded:
-			// For newly added games, prefer the most recent platform drop date if both exist,
-			// so a game newly joining a second platform shows its latest drop date.
+		case SectionXboxAdded:
 			g.JoinDate = latestValidTime(conDate, pcDate)
-		case ListComing:
+		case SectionXboxComing:
+			// Never fall back to OriginalReleaseDate for Coming Soon; keep zero so renderer shows TBD.
 			g.ComingDate = earliestValidTime(conDate, pcDate)
 		}
 
-		applyAttributes(&g, cm.Attributes)
-		applyAttributes(&g, pm.Attributes)
+		applyXboxAttributes(&g, cm.Attributes)
+		applyXboxAttributes(&g, pm.Attributes)
 
 		if cl, ok := cloudMeta[id]; ok {
 			if cl.XCloudTitleID != "" || (cl.Streamability != nil && cl.Streamability.WithGPU) {
@@ -761,7 +620,7 @@ func buildSection(
 
 		if dc, ok := dcMeta[id]; ok {
 			g.Tiers = append([]string(nil), dc.Tiers...)
-			if section == ListLeaving {
+			if section == SectionXboxLeaving {
 				g.LeaveDate = dc.LeaveDate
 			}
 		}
@@ -769,10 +628,10 @@ func buildSection(
 		rawGames = append(rawGames, g)
 	}
 
-	return dedupeSiblingEditions(rawGames)
+	return dedupeXboxSiblings(rawGames)
 }
 
-func applyAttributes(g *Game, attrs []struct {
+func applyXboxAttributes(g *Game, attrs []struct {
 	Name string `json:"Name"`
 }) {
 	for _, a := range attrs {
@@ -797,9 +656,7 @@ func applyAttributes(g *Game, attrs []struct {
 	}
 }
 
-// platformSuffixes are edition labels Microsoft appends when PC and Console
-// versions ship as separate Store BigIds.
-var platformSuffixes = []string{
+var xboxPlatformSuffixes = []string{
 	" (windows version)",
 	" (windows 10)",
 	" (windows)",
@@ -813,14 +670,14 @@ var platformSuffixes = []string{
 	" console",
 }
 
-func normalizeSiblingTitle(title string) (norm string, strippedSuffix bool) {
+func normalizeXboxSiblingTitle(title string) (norm string, strippedSuffix bool) {
 	s := strings.ToLower(strings.TrimSpace(title))
 	s = strings.ReplaceAll(s, "™", "")
 	s = strings.ReplaceAll(s, "®", "")
 	s = strings.Join(strings.Fields(s), " ")
 	for {
 		changed := false
-		for _, suf := range platformSuffixes {
+		for _, suf := range xboxPlatformSuffixes {
 			if strings.HasSuffix(s, suf) {
 				s = strings.TrimSpace(strings.TrimSuffix(s, suf))
 				strippedSuffix = true
@@ -835,10 +692,7 @@ func normalizeSiblingTitle(title string) (norm string, strippedSuffix bool) {
 	return s, strippedSuffix
 }
 
-// dedupeSiblingEditions collapses separate Console and PC Store IDs for the
-// same title (e.g. "Battlefield 6" + "Battlefield 6 - PC" or "Monster Sanctuary"
-// + "Monster Sanctuary (Windows Version)") into a single combined entry.
-func dedupeSiblingEditions(games []Game) []Game {
+func dedupeXboxSiblings(games []Game) []Game {
 	type entry struct {
 		idx      int
 		stripped bool
@@ -847,13 +701,13 @@ func dedupeSiblingEditions(games []Game) []Game {
 	byNorm := make(map[string]entry, len(games))
 
 	for _, g := range games {
-		norm, stripped := normalizeSiblingTitle(g.Title)
+		norm, stripped := normalizeXboxSiblingTitle(g.Title)
 		if existing, ok := byNorm[norm]; ok {
 			prev := &out[existing.idx]
 			complementary := (prev.OnXbox && !prev.OnPC && g.OnPC && !g.OnXbox) ||
 				(prev.OnPC && !prev.OnXbox && g.OnXbox && !g.OnPC)
 			if complementary || stripped || existing.stripped {
-				mergeSibling(prev, existing.stripped, g, stripped)
+				mergeXboxSibling(prev, existing.stripped, g, stripped)
 				if !stripped && existing.stripped {
 					byNorm[norm] = entry{idx: existing.idx, stripped: false}
 				}
@@ -866,18 +720,18 @@ func dedupeSiblingEditions(games []Game) []Game {
 	return out
 }
 
-func mergeSibling(dst *Game, dstStripped bool, src Game, srcStripped bool) {
-	// Prefer the cleaner title without a platform suffix (e.g. "Football Manager 27" over "Football Manager 27 Console").
+func mergeXboxSibling(dst *Game, dstStripped bool, src Game, srcStripped bool) {
 	if dstStripped && !srcStripped {
 		dst.Title = src.Title
-		dst.StoreID = src.StoreID
+		dst.ItemID = src.ItemID
+		dst.StoreURL = src.StoreURL
 		if src.ImageURL != "" {
 			dst.ImageURL = src.ImageURL
 		}
 	}
-	for _, id := range src.StoreIDs {
-		if !slices.Contains(dst.StoreIDs, id) {
-			dst.StoreIDs = append(dst.StoreIDs, id)
+	for _, id := range src.ItemIDs {
+		if !slices.Contains(dst.ItemIDs, id) {
+			dst.ItemIDs = append(dst.ItemIDs, id)
 		}
 	}
 	dst.OnPC = dst.OnPC || src.OnPC
@@ -903,8 +757,8 @@ func mergeSibling(dst *Game, dstStripped bool, src Game, srcStripped bool) {
 	}
 }
 
-// parseCatalogTime parses ISO-8601 timestamps from Microsoft's catalog APIs and
-// discards placeholder sentinel dates like 9998-12-30 or 1753-01-01.
+// parseCatalogTime parses ISO-8601 timestamps from storefront APIs and discards
+// placeholder sentinel dates like 9998-12-30 or 1753-01-01.
 func parseCatalogTime(raw string) time.Time {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

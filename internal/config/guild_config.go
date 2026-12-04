@@ -764,48 +764,67 @@ func (gc *GuildConfig) GetSquadRoles(keys []string) map[string]string {
 	return out
 }
 
-// Game Pass
+// Game Subscriptions (Xbox Game Pass + PlayStation Plus)
 // -----
 
-// Game Pass platform filter modes and defaults.
+// Game Subscriptions service, platform, and tier defaults.
 const (
-	GamePassPlatformsBoth    = "both"
-	GamePassPlatformsPC      = "pc"
-	GamePassPlatformsConsole = "console"
+	GameSubsServiceBoth        = "both"
+	GameSubsServiceXbox        = "xbox"
+	GameSubsServicePlayStation = "playstation"
 
-	GamePassDefaultSchedule = "0 17 * * 2"
-	GamePassDefaultTimezone = "UTC"
-	GamePassDefaultMarket   = "US"
-	GamePassDefaultLanguage = "en-us"
-	GamePassDefaultMaxItems = 15
-	GamePassMinMaxItems     = 1
-	GamePassMaxMaxItems     = 50
+	GameSubsXboxPlatformsBoth    = "both"
+	GameSubsXboxPlatformsPC      = "pc"
+	GameSubsXboxPlatformsConsole = "console"
+
+	GameSubsTierAny = "any"
+
+	GameSubsXboxTierEssential    = "xbox_essential"
+	GameSubsXboxTierPremium      = "xbox_premium"
+	GameSubsXboxTierUltimate     = "xbox_ultimate"
+	GameSubsXboxTierUltimateOnly = "xbox_ultimate_only"
+	GameSubsXboxTierPC           = "xbox_pc"
+	GameSubsXboxTierEAPlay       = "xbox_ea_play"
+
+	GameSubsPSTierEssential   = "ps_essential"
+	GameSubsPSTierExtra       = "ps_extra"
+	GameSubsPSTierExtraOnly   = "ps_extra_only"
+	GameSubsPSTierPremium     = "ps_premium"
+	GameSubsPSTierPremiumOnly = "ps_premium_only"
+
+	GameSubsDefaultSchedule = "0 17 * * 2"
+	GameSubsDefaultTimezone = "UTC"
+	GameSubsDefaultMarket   = "US"
+	GameSubsDefaultLanguage = "en-us"
+	GameSubsDefaultMaxItems = 15
+	GameSubsMinMaxItems     = 1
+	GameSubsMaxMaxItems     = 50
 )
 
-// GetGamePassEnabled reports whether scheduled Game Pass digest posts are on.
-func (gc *GuildConfig) GetGamePassEnabled() bool {
-	return gc.resolveBool(KeyGamePassEnabled)
+// GetGameSubsEnabled reports whether scheduled game subscription digests are on.
+func (gc *GuildConfig) GetGameSubsEnabled() bool {
+	return gc.resolveBool(KeyGameSubsEnabled)
 }
 
-// GetGamePassChannelID returns the channel scheduled Game Pass digests post to.
-func (gc *GuildConfig) GetGamePassChannelID() string {
-	return gc.resolveString(KeyGamePassChannelID)
+// GetGameSubsChannelID returns the channel scheduled digests post to.
+func (gc *GuildConfig) GetGameSubsChannelID() string {
+	return gc.resolveString(KeyGameSubsChannelID)
 }
 
-// GetGamePassSchedule returns the cron expression controlling scheduled runs.
-// Invalid or empty values fall back to GamePassDefaultSchedule.
-func (gc *GuildConfig) GetGamePassSchedule() string {
-	v := strings.TrimSpace(gc.resolveString(KeyGamePassSchedule))
+// GetGameSubsSchedule returns the cron expression controlling scheduled runs.
+// Invalid or empty values fall back to GameSubsDefaultSchedule.
+func (gc *GuildConfig) GetGameSubsSchedule() string {
+	v := strings.TrimSpace(gc.resolveString(KeyGameSubsSchedule))
 	if ValidateCron(v) == nil {
 		return v
 	}
-	return GamePassDefaultSchedule
+	return GameSubsDefaultSchedule
 }
 
-// GetGamePassLocation returns the timezone the Game Pass schedule evaluates in.
+// GetGameSubsLocation returns the timezone the schedule evaluates in.
 // Invalid zones fall back to UTC.
-func (gc *GuildConfig) GetGamePassLocation() *time.Location {
-	tz := strings.TrimSpace(gc.resolveString(KeyGamePassTimezone))
+func (gc *GuildConfig) GetGameSubsLocation() *time.Location {
+	tz := strings.TrimSpace(gc.resolveString(KeyGameSubsTimezone))
 	if tz == "" {
 		return time.UTC
 	}
@@ -816,69 +835,115 @@ func (gc *GuildConfig) GetGamePassLocation() *time.Location {
 	return loc
 }
 
-// GetGamePassTimezone returns the configured IANA timezone name, falling back
+// GetGameSubsTimezone returns the configured IANA timezone name, falling back
 // to UTC when empty or invalid.
-func (gc *GuildConfig) GetGamePassTimezone() string {
-	tz := strings.TrimSpace(gc.resolveString(KeyGamePassTimezone))
+func (gc *GuildConfig) GetGameSubsTimezone() string {
+	tz := strings.TrimSpace(gc.resolveString(KeyGameSubsTimezone))
 	if tz != "" {
 		if _, err := time.LoadLocation(tz); err == nil {
 			return tz
 		}
 	}
-	return GamePassDefaultTimezone
+	return GameSubsDefaultTimezone
 }
 
-// GetGamePassPlatforms returns "both", "pc", or "console" (default "both").
-func (gc *GuildConfig) GetGamePassPlatforms() string {
-	switch strings.ToLower(strings.TrimSpace(gc.resolveString(KeyGamePassPlatforms))) {
-	case GamePassPlatformsPC:
-		return GamePassPlatformsPC
-	case GamePassPlatformsConsole:
-		return GamePassPlatformsConsole
+// GetGameSubsServices returns "both", "xbox", or "playstation" (default "both").
+func (gc *GuildConfig) GetGameSubsServices() string {
+	switch strings.ToLower(strings.TrimSpace(gc.resolveString(KeyGameSubsServices))) {
+	case GameSubsServiceXbox:
+		return GameSubsServiceXbox
+	case GameSubsServicePlayStation:
+		return GameSubsServicePlayStation
 	default:
-		return GamePassPlatformsBoth
+		return GameSubsServiceBoth
 	}
 }
 
-// GetGamePassIncludeComingSoon reports whether scheduled digests include Coming Soon.
-func (gc *GuildConfig) GetGamePassIncludeComingSoon() bool {
-	return gc.resolveBool(KeyGamePassIncludeComingSoon)
+// GetGameSubsXboxPlatforms returns "both", "pc", or "console" (default "both").
+func (gc *GuildConfig) GetGameSubsXboxPlatforms() string {
+	switch strings.ToLower(strings.TrimSpace(gc.resolveString(KeyGameSubsXboxPlatforms))) {
+	case GameSubsXboxPlatformsPC:
+		return GameSubsXboxPlatformsPC
+	case GameSubsXboxPlatformsConsole:
+		return GameSubsXboxPlatformsConsole
+	default:
+		return GameSubsXboxPlatformsBoth
+	}
 }
 
-// GetGamePassIncludeLeavingSoon reports whether scheduled digests include Leaving Soon.
-func (gc *GuildConfig) GetGamePassIncludeLeavingSoon() bool {
-	return gc.resolveBool(KeyGamePassIncludeLeavingSoon)
+// GetGameSubsXboxTier returns the configured Xbox Game Pass tier filter.
+func (gc *GuildConfig) GetGameSubsXboxTier() string {
+	switch strings.ToLower(strings.TrimSpace(gc.resolveString(KeyGameSubsXboxTier))) {
+	case GameSubsXboxTierEssential,
+		GameSubsXboxTierPremium,
+		GameSubsXboxTierUltimate,
+		GameSubsXboxTierUltimateOnly,
+		GameSubsXboxTierPC,
+		GameSubsXboxTierEAPlay:
+		return strings.ToLower(strings.TrimSpace(gc.resolveString(KeyGameSubsXboxTier)))
+	default:
+		return GameSubsTierAny
+	}
 }
 
-// GetGamePassMarket returns the uppercased 2-letter Xbox Store market code.
-func (gc *GuildConfig) GetGamePassMarket() string {
-	v := strings.TrimSpace(gc.resolveString(KeyGamePassMarket))
+// GetGameSubsPSTier returns the configured PlayStation Plus tier filter.
+func (gc *GuildConfig) GetGameSubsPSTier() string {
+	switch strings.ToLower(strings.TrimSpace(gc.resolveString(KeyGameSubsPSTier))) {
+	case GameSubsPSTierEssential,
+		GameSubsPSTierExtra,
+		GameSubsPSTierExtraOnly,
+		GameSubsPSTierPremium,
+		GameSubsPSTierPremiumOnly:
+		return strings.ToLower(strings.TrimSpace(gc.resolveString(KeyGameSubsPSTier)))
+	default:
+		return GameSubsTierAny
+	}
+}
+
+// GetGameSubsIncludeComingSoon reports whether scheduled Xbox digests include Coming Soon.
+func (gc *GuildConfig) GetGameSubsIncludeComingSoon() bool {
+	return gc.resolveBool(KeyGameSubsIncludeComingSoon)
+}
+
+// GetGameSubsIncludeLeavingSoon reports whether scheduled Xbox digests include Leaving Soon.
+func (gc *GuildConfig) GetGameSubsIncludeLeavingSoon() bool {
+	return gc.resolveBool(KeyGameSubsIncludeLeavingSoon)
+}
+
+// GetGameSubsIncludePSTrials reports whether scheduled PS Plus digests include Premium Game Trials.
+func (gc *GuildConfig) GetGameSubsIncludePSTrials() bool {
+	return gc.resolveBool(KeyGameSubsIncludePSTrials)
+}
+
+// GetGameSubsMultiplayerOnly reports whether scheduled digests only include
+// multiplayer/co-op titles.
+func (gc *GuildConfig) GetGameSubsMultiplayerOnly() bool {
+	return gc.resolveBool(KeyGameSubsMultiplayerOnly)
+}
+
+// GetGameSubsMarket returns the uppercased 2-letter storefront market code.
+func (gc *GuildConfig) GetGameSubsMarket() string {
+	v := strings.TrimSpace(gc.resolveString(KeyGameSubsMarket))
 	if ValidateMarket(v) == nil {
 		return strings.ToUpper(v)
 	}
-	return GamePassDefaultMarket
+	return GameSubsDefaultMarket
 }
 
-// GetGamePassLanguage returns the lowercased Xbox Store language locale.
-func (gc *GuildConfig) GetGamePassLanguage() string {
-	v := strings.TrimSpace(gc.resolveString(KeyGamePassLanguage))
+// GetGameSubsLanguage returns the lowercased storefront language locale.
+func (gc *GuildConfig) GetGameSubsLanguage() string {
+	v := strings.TrimSpace(gc.resolveString(KeyGameSubsLanguage))
 	if ValidateLocale(v) == nil {
 		return strings.ToLower(v)
 	}
-	return GamePassDefaultLanguage
+	return GameSubsDefaultLanguage
 }
 
-// GetGamePassMultiplayerOnly reports whether scheduled digests only include
-// multiplayer/co-op titles.
-func (gc *GuildConfig) GetGamePassMultiplayerOnly() bool {
-	return gc.resolveBool(KeyGamePassMultiplayerOnly)
-}
-
-// GetGamePassMaxItems returns the maximum games shown per digest section.
-func (gc *GuildConfig) GetGamePassMaxItems() int {
-	n, ok := gc.resolveInt(KeyGamePassMaxItems)
-	if !ok || n < GamePassMinMaxItems || n > GamePassMaxMaxItems {
-		return GamePassDefaultMaxItems
+// GetGameSubsMaxItems returns the maximum games shown per digest section.
+func (gc *GuildConfig) GetGameSubsMaxItems() int {
+	n, ok := gc.resolveInt(KeyGameSubsMaxItems)
+	if !ok || n < GameSubsMinMaxItems || n > GameSubsMaxMaxItems {
+		return GameSubsDefaultMaxItems
 	}
 	return n
 }

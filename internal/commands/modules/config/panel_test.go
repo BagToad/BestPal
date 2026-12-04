@@ -2,7 +2,7 @@ package config
 
 import (
 	"fmt"
-	"gamerpal/internal/commands/modules/gamepass"
+	"gamerpal/internal/commands/modules/gamesubs"
 	"gamerpal/internal/commands/modules/squads"
 	"gamerpal/internal/config"
 	"slices"
@@ -171,18 +171,18 @@ func TestSquadSettingsPaginateWithinDiscordLimits(t *testing.T) {
 	assert.Equal(t, 0, m.pageOf(config.CategorySquads, config.KeySquadsEnabled))
 }
 
-func TestGamePassSettingsPaginateWithinDiscordLimits(t *testing.T) {
+func TestGameSubsSettingsPaginateWithinDiscordLimits(t *testing.T) {
 	cfg := config.NewMockConfig(map[string]any{"gamerpals_server_id": "guild1"})
-	cfg.ApplyRegistry(config.NewRegistry((&gamepass.Module{}).ConfigSettings()))
+	cfg.ApplyRegistry(config.NewRegistry((&gamesubs.Module{}).ConfigSettings()))
 	m := &Module{config: cfg}
-	require.Equal(t, []config.Category{config.CategoryGamePass}, cfg.Registry().Categories())
+	require.Equal(t, []config.Category{config.CategoryGameSubs}, cfg.Registry().Categories())
 
-	pages := m.categoryPages(config.CategoryGamePass)
+	pages := m.categoryPages(config.CategoryGameSubs)
 	require.NotEmpty(t, pages)
 	seen := 0
 	for n, page := range pages {
 		seen += len(page)
-		inner := categoryInner(t, m.renderCategoryPage("guild1", config.CategoryGamePass, n, "✅ saved"))
+		inner := categoryInner(t, m.renderCategoryPage("guild1", config.CategoryGameSubs, n, "✅ saved"))
 		total := 1
 		for _, c := range inner {
 			total++
@@ -199,7 +199,7 @@ func TestGamePassSettingsPaginateWithinDiscordLimits(t *testing.T) {
 		}
 		assert.LessOrEqualf(t, modal, 5, "page %d has %d modal fields", n+1, modal)
 	}
-	assert.Equal(t, len(cfg.Registry().ByCategory(config.CategoryGamePass)), seen)
+	assert.Equal(t, len(cfg.Registry().ByCategory(config.CategoryGameSubs)), seen)
 }
 
 func TestPageRefs(t *testing.T) {

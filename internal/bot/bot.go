@@ -17,6 +17,7 @@ import (
 	"gamerpal/internal/commands"
 	"gamerpal/internal/commands/modules/agentadapter"
 	"gamerpal/internal/commands/modules/eventfeed"
+	"gamerpal/internal/commands/modules/health"
 	"gamerpal/internal/commands/modules/intro"
 	nineteeneightyfour "gamerpal/internal/commands/modules/nineteeneightyfour"
 	"gamerpal/internal/commands/modules/scamguard"
@@ -90,6 +91,13 @@ func New(cfg *config.Config) (*Bot, error) {
 
 	// Add event handlers
 	session.AddHandler(bot.onReady)
+
+	// health module - gateway lifecycle logging.
+	if mod, ok := handler.GetModule("health").(*health.Module); ok {
+		session.AddHandler(mod.OnConnect)
+		session.AddHandler(mod.OnDisconnect)
+		session.AddHandler(mod.OnResumed)
+	}
 
 	// Slash commands
 	session.AddHandler(bot.onInteractionCreate)
@@ -211,8 +219,19 @@ func (b *Bot) Start() error {
 		return fmt.Errorf("error opening Discord connection: %w", err)
 	}
 	defer func() {
-		if err := b.session.Close(); err != nil {
-			b.config.Logger.Warn("error closing Discord session:", err)
+		// Bound Close() so a deadlocked discordgo Session.RWMutex does not
+		// stall SIGTERM shutdown until the container runtime SIGKILLs us.
+		closeDone := make(chan error, 1)
+		go func() {
+			closeDone <- b.session.Close()
+		}()
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				b.config.Logger.Warn("error closing Discord session:", err)
+			}
+		case <-time.After(5 * time.Second):
+			b.config.Logger.Warn("timed out closing Discord session; continuing shutdown")
 		}
 	}()
 
@@ -237,6 +256,15 @@ func (b *Bot) Start() error {
 	// Initialize module services that need the Discord session
 	if err := b.commandModuleHandler.InitializeModuleServices(b.session); err != nil {
 		return fmt.Errorf("error initializing module services: %w", err)
+	}
+	if mod, ok := b.commandModuleHandler.GetModule("health").(*health.Module); ok {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := mod.Stop(ctx); err != nil {
+				b.config.Logger.Warn("error stopping health server:", err)
+			}
+		}()
 	}
 
 	// Create and initialize scheduler

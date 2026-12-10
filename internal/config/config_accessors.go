@@ -33,6 +33,13 @@ func (c *Config) GetCopilotAgentCLIPath() string {
 	return c.v.GetString("copilot_agent_cli_path")
 }
 
+// GetHealthAddr returns the listen address for the HTTP /healthz liveness
+// endpoint (e.g. ":8080"). Empty disables the HTTP server while keeping the
+// scheduled gateway watchdog active. Infra setting: env-only, never per-guild.
+func (c *Config) GetHealthAddr() string {
+	return strings.TrimSpace(c.v.GetString("health_addr"))
+}
+
 // GetGamerPalsServerID returns the operating guild ID. This is the per-guild
 // key itself, so it is global and env-only (never overridable per guild).
 func (c *Config) GetGamerPalsServerID() string {

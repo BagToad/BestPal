@@ -15,21 +15,34 @@ import (
 // author has the configured agent role, the message is routed to the LLM
 // tool-calling agent instead of the legacy emoji-reaction flow.
 func OnMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate, cfg *config.Config, ag *agentengine.Agent) {
+	// discordgo still dispatches partially populated MessageCreate events when
+	// JSON unmarshalling fails (for example, unknown Discord component types).
+	if s == nil || m == nil || m.Message == nil || m.Author == nil {
+		return
+	}
+
 	// Ignore messages from bots (including ourselves)
 	if m.Author.Bot {
 		return
 	}
 
-	channel, err := s.Channel(m.ChannelID)
-	if err == nil {
-		if channel.Type == discordgo.ChannelTypeDM {
+	if m.ChannelID != "" {
+		channel, err := s.Channel(m.ChannelID)
+		if err == nil && channel.Type == discordgo.ChannelTypeDM {
 			helpDeskID := cfg.GetGamerPalsHelpDeskChannelID()
 			_, _ = s.ChannelMessageSend(m.ChannelID, fmt.Sprintf("**DMs are not monitored. For help please see <#%s> in the GamerPals Discord**", helpDeskID))
 		}
 	}
 
+	if s.State == nil || s.State.User == nil {
+		return
+	}
+
 	// Check if the bot is mentioned in the message & react
 	for _, mention := range m.Mentions {
+		if mention == nil {
+			continue
+		}
 		if mention.ID == s.State.User.ID {
 			// Role-gated LLM agent: if the author has the agent role, hand
 			// the message off to the agent and skip the emoji flow.

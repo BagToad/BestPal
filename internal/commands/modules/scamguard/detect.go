@@ -13,7 +13,7 @@ func (m *Module) OnMessageCreate(s *discordgo.Session, e *discordgo.MessageCreat
 	if m == nil || m.config == nil || !m.config.GetScamGuardEnabled() {
 		return
 	}
-	if e.Author == nil || e.Author.Bot {
+	if e == nil || e.Message == nil || e.Author == nil || e.Author.Bot {
 		return
 	}
 	if e.GuildID == "" || len(e.Attachments) == 0 {

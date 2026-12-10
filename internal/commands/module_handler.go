@@ -9,6 +9,7 @@ import (
 	"gamerpal/internal/commands/modules/eventfeed"
 	"gamerpal/internal/commands/modules/fetchintros"
 	"gamerpal/internal/commands/modules/fun"
+	"gamerpal/internal/commands/modules/health"
 	"gamerpal/internal/commands/modules/help"
 	"gamerpal/internal/commands/modules/intro"
 	"gamerpal/internal/commands/modules/lfg"
@@ -122,6 +123,7 @@ func (h *ModuleHandler) registerModules() {
 		{"squads", squads.New(h.deps)},
 		{"advent", advent.New(h.deps)},
 		{"trivia", trivia.New(h.deps)},
+		{"health", health.New(h.deps)},
 	}
 
 	for _, m := range modules {

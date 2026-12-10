@@ -467,9 +467,16 @@ func TestOnMessageCreate_Skips(t *testing.T) {
 
 func TestOnMessageCreate_NilSafe(t *testing.T) {
 	m, _, _ := newTestModule(t, enabledKV("timeout"))
-	require.NotPanics(t, func() {
-		m.OnMessageCreate(nil, &discordgo.MessageCreate{Message: &discordgo.Message{}})
-	})
+	cases := []*discordgo.MessageCreate{
+		nil,
+		{},
+		{Message: &discordgo.Message{}},
+	}
+	for _, mc := range cases {
+		require.NotPanics(t, func() {
+			m.OnMessageCreate(nil, mc)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

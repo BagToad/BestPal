@@ -45,8 +45,10 @@ COPY --from=copilot --chown=65532:65532 /copilot /opt/copilot/copilot
 # - Log to stdout (captured by the host platform), not to a rotating file.
 # - Persist the SQLite database under /data so it can live on a mounted volume.
 # - Point the Copilot SDK at the bundled CLI binary.
+# - Serve the /healthz liveness probe endpoint on :8080.
 ENV GAMERPAL_DISABLE_FILE_LOGGING=true
 ENV GAMERPAL_DATABASE_PATH=/data/gamerpal.db
 ENV COPILOT_CLI_PATH=/opt/copilot/copilot
+ENV GAMERPAL_HEALTH_ADDR=:8080
 
 ENTRYPOINT ["/home/nonroot/gamerpal"]

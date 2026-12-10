@@ -34,7 +34,8 @@
 # stay environment-only and never appear in the panel are the secrets and the
 # bootstrap/infra values (bot_token, igdb_*, crypto_salt, github_models_token,
 # super_admins, gamerpals_server_id, database_path, log_dir,
-# disable_file_logging, copilot_agent_cli_path, scamguard_seed_hashes_path).
+# disable_file_logging, copilot_agent_cli_path, scamguard_seed_hashes_path,
+# health_addr).
 #
 # Slice values (currently just super_admins) accept a comma-separated string
 # when set via env var:
@@ -241,3 +242,8 @@ log_dir: "./logs"
 # is captured by the host platform (e.g. Azure Container Apps -> Log
 # Analytics). The container image sets this to true by default.
 disable_file_logging: false
+
+# Listen address for the HTTP /healthz liveness endpoint (e.g. ":8080").
+# Leave empty to disable the HTTP server (the scheduled gateway watchdog
+# still runs). The container image sets this to ":8080" by default.
+health_addr: ""

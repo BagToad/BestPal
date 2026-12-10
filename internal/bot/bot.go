@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"gamerpal/internal/commands/modules/advent"
 	"math/rand/v2"
@@ -28,6 +29,28 @@ import (
 	"gamerpal/internal/events"
 	"gamerpal/internal/scheduler"
 )
+
+const (
+	sessionOpenTimeout  = 60 * time.Second
+	sessionCloseTimeout = 5 * time.Second
+)
+
+var errSessionOpTimeout = errors.New("operation timed out")
+
+func callWithTimeout(timeout time.Duration, fn func() error) error {
+	done := make(chan error, 1)
+	go func() {
+		done <- fn()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return errSessionOpTimeout
+	}
+}
 
 // Bot represents the Discord bot
 type Bot struct {
@@ -213,25 +236,23 @@ func (b *Bot) Start() error {
 		defer b.agent.Stop()
 	}
 
-	// Open connection
-	err := b.session.Open()
-	if err != nil {
+	// Open connection with a timeout so a hung initial gateway handshake fails
+	// fast instead of blocking startup before the health watchdog runs.
+	if err := callWithTimeout(sessionOpenTimeout, b.session.Open); err != nil {
+		if errors.Is(err, errSessionOpTimeout) {
+			return fmt.Errorf("timed out opening Discord connection after %s", sessionOpenTimeout)
+		}
 		return fmt.Errorf("error opening Discord connection: %w", err)
 	}
 	defer func() {
 		// Bound Close() so a deadlocked discordgo Session.RWMutex does not
 		// stall SIGTERM shutdown until the container runtime SIGKILLs us.
-		closeDone := make(chan error, 1)
-		go func() {
-			closeDone <- b.session.Close()
-		}()
-		select {
-		case err := <-closeDone:
-			if err != nil {
-				b.config.Logger.Warn("error closing Discord session:", err)
+		if err := callWithTimeout(sessionCloseTimeout, b.session.Close); err != nil {
+			if errors.Is(err, errSessionOpTimeout) {
+				b.config.Logger.Warn("timed out closing Discord session; continuing shutdown")
+				return
 			}
-		case <-time.After(5 * time.Second):
-			b.config.Logger.Warn("timed out closing Discord session; continuing shutdown")
+			b.config.Logger.Warn("error closing Discord session:", err)
 		}
 	}()
 

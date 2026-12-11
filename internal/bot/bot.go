@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"gamerpal/internal/commands/modules/advent"
 	"math/rand/v2"
@@ -17,6 +18,7 @@ import (
 	"gamerpal/internal/commands"
 	"gamerpal/internal/commands/modules/agentadapter"
 	"gamerpal/internal/commands/modules/eventfeed"
+	"gamerpal/internal/commands/modules/health"
 	"gamerpal/internal/commands/modules/intro"
 	nineteeneightyfour "gamerpal/internal/commands/modules/nineteeneightyfour"
 	"gamerpal/internal/commands/modules/scamguard"
@@ -27,6 +29,28 @@ import (
 	"gamerpal/internal/events"
 	"gamerpal/internal/scheduler"
 )
+
+const (
+	sessionOpenTimeout  = 60 * time.Second
+	sessionCloseTimeout = 5 * time.Second
+)
+
+var errSessionOpTimeout = errors.New("operation timed out")
+
+func callWithTimeout(timeout time.Duration, fn func() error) error {
+	done := make(chan error, 1)
+	go func() {
+		done <- fn()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return errSessionOpTimeout
+	}
+}
 
 // Bot represents the Discord bot
 type Bot struct {
@@ -90,6 +114,13 @@ func New(cfg *config.Config) (*Bot, error) {
 
 	// Add event handlers
 	session.AddHandler(bot.onReady)
+
+	// health module - gateway lifecycle logging.
+	if mod, ok := handler.GetModule("health").(*health.Module); ok {
+		session.AddHandler(mod.OnConnect)
+		session.AddHandler(mod.OnDisconnect)
+		session.AddHandler(mod.OnResumed)
+	}
 
 	// Slash commands
 	session.AddHandler(bot.onInteractionCreate)
@@ -205,13 +236,22 @@ func (b *Bot) Start() error {
 		defer b.agent.Stop()
 	}
 
-	// Open connection
-	err := b.session.Open()
-	if err != nil {
+	// Open connection with a timeout so a hung initial gateway handshake fails
+	// fast instead of blocking startup before the health watchdog runs.
+	if err := callWithTimeout(sessionOpenTimeout, b.session.Open); err != nil {
+		if errors.Is(err, errSessionOpTimeout) {
+			return fmt.Errorf("timed out opening Discord connection after %s", sessionOpenTimeout)
+		}
 		return fmt.Errorf("error opening Discord connection: %w", err)
 	}
 	defer func() {
-		if err := b.session.Close(); err != nil {
+		// Bound Close() so a deadlocked discordgo Session.RWMutex does not
+		// stall SIGTERM shutdown until the container runtime SIGKILLs us.
+		if err := callWithTimeout(sessionCloseTimeout, b.session.Close); err != nil {
+			if errors.Is(err, errSessionOpTimeout) {
+				b.config.Logger.Warn("timed out closing Discord session; continuing shutdown")
+				return
+			}
 			b.config.Logger.Warn("error closing Discord session:", err)
 		}
 	}()
@@ -237,6 +277,15 @@ func (b *Bot) Start() error {
 	// Initialize module services that need the Discord session
 	if err := b.commandModuleHandler.InitializeModuleServices(b.session); err != nil {
 		return fmt.Errorf("error initializing module services: %w", err)
+	}
+	if mod, ok := b.commandModuleHandler.GetModule("health").(*health.Module); ok {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := mod.Stop(ctx); err != nil {
+				b.config.Logger.Warn("error stopping health server:", err)
+			}
+		}()
 	}
 
 	// Create and initialize scheduler

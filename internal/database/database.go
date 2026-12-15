@@ -170,21 +170,6 @@ func (db *DB) initTables() error {
 	CREATE INDEX IF NOT EXISTS idx_intro_feed_posts_user_id ON intro_feed_posts(user_id);
 	CREATE INDEX IF NOT EXISTS idx_intro_feed_posts_posted_at ON intro_feed_posts(posted_at);
 
-	CREATE TABLE IF NOT EXISTS introduction_threads (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		thread_id TEXT NOT NULL UNIQUE,
-		user_id TEXT NOT NULL,
-		username TEXT,
-		thread_title TEXT,
-		first_message_content TEXT,
-		applied_tags TEXT DEFAULT '[]',
-		created_at DATETIME,
-		fetched_at DATETIME DEFAULT CURRENT_TIMESTAMP
-	);
-
-	CREATE INDEX IF NOT EXISTS idx_introduction_threads_user_id ON introduction_threads(user_id);
-	CREATE INDEX IF NOT EXISTS idx_introduction_threads_fetched_at ON introduction_threads(fetched_at);
-
 	CREATE TABLE IF NOT EXISTS scam_image_hashes (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		hash TEXT NOT NULL UNIQUE,
@@ -274,7 +259,6 @@ func (db *DB) initTables() error {
 	if err != nil {
 		return fmt.Errorf("failed to check intro_feed_posts schema: %w", err)
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var cid int
 		var name, ctype string
@@ -282,12 +266,16 @@ func (db *DB) initTables() error {
 		var dfltValue *string
 		var pk int
 		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
 			return fmt.Errorf("failed to scan table_info: %w", err)
 		}
 		if name == "is_bump" {
 			hasIsBump = true
 			break
 		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("failed to close intro_feed_posts schema rows: %w", err)
 	}
 	if !hasIsBump {
 		// Old schema: drop and let next startup recreate with new schema
@@ -313,6 +301,46 @@ func (db *DB) initTables() error {
 		}
 	}
 
+	if err := db.dropLegacyIntroductionThreads(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// dropLegacyIntroductionThreads removes the retired introduction_threads table
+// with secure_delete enabled so freed SQLite pages are zeroed out rather than
+// leaving old message bodies recoverable on disk.
+func (db *DB) dropLegacyIntroductionThreads() error {
+	var name string
+	err := db.conn.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'introduction_threads'`).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to check legacy introduction_threads table: %w", err)
+	}
+
+	var prevSecureDelete int
+	if err := db.conn.QueryRow(`PRAGMA secure_delete`).Scan(&prevSecureDelete); err != nil {
+		return fmt.Errorf("failed to read secure_delete pragma: %w", err)
+	}
+	if prevSecureDelete != 1 {
+		if _, err := db.conn.Exec(`PRAGMA secure_delete = ON`); err != nil {
+			return fmt.Errorf("failed to enable secure_delete: %w", err)
+		}
+		restore := `PRAGMA secure_delete = OFF`
+		if prevSecureDelete == 2 {
+			restore = `PRAGMA secure_delete = FAST`
+		}
+		defer func() {
+			_, _ = db.conn.Exec(restore)
+		}()
+	}
+
+	if _, err := db.conn.Exec(`DROP TABLE IF EXISTS introduction_threads`); err != nil {
+		return fmt.Errorf("failed to drop legacy introduction_threads table: %w", err)
+	}
 	return nil
 }
 
@@ -449,47 +477,6 @@ func (db *DB) GetRecentIntroFeedPosts(since time.Time) ([]IntroFeedPost, error) 
 		return nil, fmt.Errorf("failed to iterate intro feed posts: %w", err)
 	}
 	return posts, nil
-}
-
-// IntroductionThread stores full thread content for analysis
-type IntroductionThread struct {
-	ID                  int       `json:"id"`
-	ThreadID            string    `json:"thread_id"`
-	UserID              string    `json:"user_id"`
-	Username            string    `json:"username"`
-	ThreadTitle         string    `json:"thread_title"`
-	FirstMessageContent string    `json:"first_message_content"`
-	AppliedTags         string    `json:"applied_tags"` // JSON array of tag IDs
-	CreatedAt           time.Time `json:"created_at"`
-	FetchedAt           time.Time `json:"fetched_at"`
-}
-
-// SaveIntroductionThread stores a full introduction thread
-func (db *DB) SaveIntroductionThread(thread *IntroductionThread) error {
-	query := `
-	INSERT INTO introduction_threads (thread_id, user_id, username, thread_title, first_message_content, applied_tags, created_at)
-	VALUES (?, ?, ?, ?, ?, ?, ?)
-	ON CONFLICT(thread_id) DO UPDATE SET
-		user_id = excluded.user_id,
-		username = excluded.username,
-		thread_title = excluded.thread_title,
-		first_message_content = excluded.first_message_content,
-		applied_tags = excluded.applied_tags,
-		fetched_at = CURRENT_TIMESTAMP
-	`
-	_, err := db.conn.Exec(query,
-		thread.ThreadID,
-		thread.UserID,
-		thread.Username,
-		thread.ThreadTitle,
-		thread.FirstMessageContent,
-		thread.AppliedTags,
-		thread.CreatedAt,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to save introduction thread: %w", err)
-	}
-	return nil
 }
 
 // Scam image hash methods (scamguard module)

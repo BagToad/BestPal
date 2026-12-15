@@ -1,6 +1,7 @@
 package database
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -122,4 +123,29 @@ func TestEventFeedReminders(t *testing.T) {
 	sent, err = db.EventReminderSent("g", "far", "notification_2", farStart)
 	require.NoError(t, err)
 	require.True(t, sent)
+}
+
+func TestInitTablesDropsLegacyIntroductionThreads(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	raw, err := sql.Open("sqlite3", dbPath)
+	require.NoError(t, err)
+	_, err = raw.Exec(`
+		CREATE TABLE introduction_threads (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			thread_id TEXT NOT NULL UNIQUE,
+			first_message_content TEXT
+		);
+		INSERT INTO introduction_threads (thread_id, first_message_content) VALUES ('t1', 'hello');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+
+	db, err := NewDB(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	var name string
+	err = db.conn.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'introduction_threads'`).Scan(&name)
+	require.ErrorIs(t, err, sql.ErrNoRows)
 }

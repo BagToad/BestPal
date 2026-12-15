@@ -7,7 +7,6 @@ import (
 	"gamerpal/internal/commands/modules/ban"
 	"gamerpal/internal/commands/modules/config"
 	"gamerpal/internal/commands/modules/eventfeed"
-	"gamerpal/internal/commands/modules/fetchintros"
 	"gamerpal/internal/commands/modules/fun"
 	"gamerpal/internal/commands/modules/health"
 	"gamerpal/internal/commands/modules/help"
@@ -102,7 +101,6 @@ func (h *ModuleHandler) registerModules() {
 		{"say", say.New(h.deps)},
 		{"help", help.New(h.deps)},
 		{"intro", intro.New(h.deps)},
-		{"fetchintros", fetchintros.New(h.deps)},
 		{"config", config.New(h.deps)},
 		{"refreshigdb", refreshigdb.New(h.deps)},
 		{"userstats", userstats.New(h.deps)},

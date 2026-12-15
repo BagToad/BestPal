@@ -2,6 +2,7 @@ package database
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -126,7 +127,14 @@ func TestEventFeedReminders(t *testing.T) {
 }
 
 func TestInitTablesDropsLegacyIntroductionThreads(t *testing.T) {
+	const sentinel = "legacy-intro-payload-sentinel-9f8e7d6c"
 	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	// Initialize the full schema first so reopening does not create new tables
+	// that might coincidentally overwrite freed pages.
+	initial, err := NewDB(dbPath)
+	require.NoError(t, err)
+	require.NoError(t, initial.Close())
 
 	raw, err := sql.Open("sqlite3", dbPath)
 	require.NoError(t, err)
@@ -136,16 +144,24 @@ func TestInitTablesDropsLegacyIntroductionThreads(t *testing.T) {
 			thread_id TEXT NOT NULL UNIQUE,
 			first_message_content TEXT
 		);
-		INSERT INTO introduction_threads (thread_id, first_message_content) VALUES ('t1', 'hello');
-	`)
+		INSERT INTO introduction_threads (thread_id, first_message_content) VALUES ('t1', ?);
+	`, sentinel)
 	require.NoError(t, err)
 	require.NoError(t, raw.Close())
 
+	before, err := os.ReadFile(dbPath)
+	require.NoError(t, err)
+	require.Contains(t, string(before), sentinel)
+
 	db, err := NewDB(dbPath)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
 
 	var name string
 	err = db.conn.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'introduction_threads'`).Scan(&name)
 	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.NoError(t, db.Close())
+
+	after, err := os.ReadFile(dbPath)
+	require.NoError(t, err)
+	require.NotContains(t, string(after), sentinel)
 }

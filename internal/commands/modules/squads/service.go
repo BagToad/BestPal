@@ -52,6 +52,9 @@ func (m *Module) tick() error {
 	if m.db == nil {
 		return nil
 	}
+	if err := m.db.PruneSquadTranscriptFiles(m.now()); err != nil {
+		m.config.Logger.Warnf("squads: prune transcripts: %v", err)
+	}
 	guilds, err := m.db.SquadGuilds()
 	if err != nil {
 		return err

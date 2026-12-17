@@ -883,6 +883,7 @@ const (
 	squadTranscriptUnavailableType = "application/x-bestpal-transcript-unavailable"
 	squadTranscriptMaxRetention    = 24 * time.Hour
 	squadTranscriptExpiredNote     = "transcript expired after 24 hours before delivery"
+	squadTranscriptMissingNote     = "transcript file was missing before delivery"
 )
 
 func (db *DB) SquadDeletionTranscript(id int64) (SquadDeletionTranscript, error) {
@@ -900,7 +901,7 @@ func (db *DB) SquadDeletionTranscript(id int64) (SquadDeletionTranscript, error)
 		if err != nil {
 			return SquadDeletionTranscript{}, err
 		}
-		expired, err := db.expireSquadTranscriptIfStale(id, file, path, transcript.LogSent, time.Now())
+		expired, unavailableNote, err := db.expireSquadTranscriptIfStale(id, file, path, transcript.LogSent, time.Now())
 		if err != nil {
 			return SquadDeletionTranscript{}, err
 		}
@@ -911,7 +912,7 @@ func (db *DB) SquadDeletionTranscript(id int64) (SquadDeletionTranscript, error)
 			return SquadDeletionTranscript{
 				Name:        "unavailable",
 				ContentType: squadTranscriptUnavailableType,
-				Data:        []byte(squadTranscriptExpiredNote),
+				Data:        []byte(unavailableNote),
 			}, nil
 		}
 	}
@@ -982,14 +983,33 @@ func (db *DB) MarkSquadDeletionLogSent(id int64) error {
 	return err
 }
 
-func (db *DB) expireSquadTranscriptIfStale(id int64, file, path string, logSent bool, now time.Time) (bool, error) {
+func (db *DB) expireSquadTranscriptIfStale(id int64, file, path string, logSent bool, now time.Time) (bool, string, error) {
 	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := db.clearSquadTranscriptFileReference(id, file, logSent, squadTranscriptMissingNote); err != nil {
+			return false, "", err
+		}
+		return true, squadTranscriptMissingNote, nil
+	}
 	if err != nil {
-		return false, fmt.Errorf("stat squad transcript: %w", err)
+		return false, "", fmt.Errorf("stat squad transcript: %w", err)
 	}
 	if info.ModTime().After(now.Add(-squadTranscriptMaxRetention)) {
-		return false, nil
+		return false, "", nil
 	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, "", fmt.Errorf("remove expired squad transcript: %w", err)
+	}
+	if err := syncDirectory(db.transcriptDir); err != nil {
+		return false, "", fmt.Errorf("sync expired squad transcript removal: %w", err)
+	}
+	if err := db.clearSquadTranscriptFileReference(id, file, logSent, squadTranscriptExpiredNote); err != nil {
+		return false, "", err
+	}
+	return true, squadTranscriptExpiredNote, nil
+}
+
+func (db *DB) clearSquadTranscriptFileReference(id int64, file string, logSent bool, unavailableNote string) error {
 	query := `UPDATE squads SET deletion_transcript_file = '', deletion_transcript_sha256 = ''`
 	args := []any{id, file}
 	if !logSent {
@@ -1000,26 +1020,20 @@ func (db *DB) expireSquadTranscriptIfStale(id int64, file, path string, logSent 
 			deletion_transcript_sha256 = '',
 			deletion_transcript_note = ?,
 			deletion_file_log_sent = 0`
-		args = []any{squadTranscriptUnavailableType, squadTranscriptExpiredNote, id, file}
+		args = []any{squadTranscriptUnavailableType, unavailableNote, id, file}
 	}
 	result, err := db.conn.Exec(query+` WHERE id = ? AND deletion_transcript_file = ?`, args...)
 	if err != nil {
-		return false, fmt.Errorf("expire squad transcript metadata: %w", err)
+		return fmt.Errorf("clear squad transcript file metadata: %w", err)
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("read expired squad transcript rows: %w", err)
+		return fmt.Errorf("read cleared squad transcript rows: %w", err)
 	}
 	if changed == 0 {
-		return false, sql.ErrNoRows
+		return sql.ErrNoRows
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return true, fmt.Errorf("remove expired squad transcript: %w", err)
-	}
-	if err := syncDirectory(db.transcriptDir); err != nil {
-		return true, fmt.Errorf("sync expired squad transcript removal: %w", err)
-	}
-	return true, nil
+	return nil
 }
 
 func (db *DB) expireStaleSquadTranscripts(now time.Time) error {
@@ -1050,11 +1064,20 @@ func (db *DB) expireStaleSquadTranscripts(now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if _, err := db.expireSquadTranscriptIfStale(item.id, item.file, path, item.logSent, now); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if _, _, err := db.expireSquadTranscriptIfStale(item.id, item.file, path, item.logSent, now); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 	}
 	return nil
+}
+
+// PruneSquadTranscriptFiles enforces transcript retention for referenced files
+// and crash leftovers such as unpublished .pending-* files.
+func (db *DB) PruneSquadTranscriptFiles(now time.Time) error {
+	if err := db.expireStaleSquadTranscripts(now); err != nil {
+		return err
+	}
+	return db.cleanupOrphanedSquadTranscripts(now, squadTranscriptMaxRetention)
 }
 
 // migrateSquads adds columns introduced after the squads table was first
@@ -1263,13 +1286,13 @@ func (db *DB) migrateSquadTranscriptFiles() error {
 			return fmt.Errorf("externalize legacy squad transcript %d: %w", item.id, err)
 		}
 	}
-	if err := db.expireStaleSquadTranscripts(time.Now()); err != nil {
-		return fmt.Errorf("expire stale squad transcripts: %w", err)
+	if err := db.PruneSquadTranscriptFiles(time.Now()); err != nil {
+		return fmt.Errorf("prune squad transcripts: %w", err)
 	}
-	return db.cleanupOrphanedSquadTranscripts(squadTranscriptMaxRetention)
+	return nil
 }
 
-func (db *DB) cleanupOrphanedSquadTranscripts(minAge time.Duration) error {
+func (db *DB) cleanupOrphanedSquadTranscripts(now time.Time, minAge time.Duration) error {
 	rows, err := db.conn.Query(`SELECT deletion_transcript_file FROM squads WHERE deletion_transcript_file != ''`)
 	if err != nil {
 		return err
@@ -1290,7 +1313,7 @@ func (db *DB) cleanupOrphanedSquadTranscripts(minAge time.Duration) error {
 	if err != nil {
 		return err
 	}
-	cutoff := time.Now().Add(-minAge)
+	cutoff := now.Add(-minAge)
 	for _, entry := range entries {
 		if entry.IsDir() || referenced[entry.Name()] {
 			continue

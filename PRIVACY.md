@@ -57,6 +57,10 @@ BestPal uses:
 - Microsoft Azure to host the application and its encrypted storage.
 - GitHub Copilot for on-demand inference when an authorized member explicitly
   invokes the role-gated assistant.
+- GitHub Models for inference when BestPal automatically summarizes a closed
+  support ticket, or when a member invokes translation, introduction rollup,
+  or emoji-response features. The applicable message content is sent with each
+  request.
 - Twitch IGDB for game search and metadata. BestPal sends game search text, not
   message history or member lists, to IGDB.
 

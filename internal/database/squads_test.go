@@ -450,6 +450,94 @@ func TestSquadDeletionTranscriptPersistsUntilDeletion(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestSquadDeletionTranscriptExpiresAfterRetentionLimit(t *testing.T) {
+	db := newSquadDB(t)
+	sq, err := db.CreateSquad(Squad{GuildID: "g", Name: "Squad Axolotl"}, []string{"a", "b"}, time.Unix(100, 0))
+	require.NoError(t, err)
+	require.NoError(t, db.SaveSquadDeletionTranscript(sq.ID, SquadDeletionTranscript{
+		Name: "transcript.txt", ContentType: "text/plain", Data: []byte("private chat"),
+	}))
+
+	var storedFile string
+	require.NoError(t, db.conn.QueryRow(`SELECT deletion_transcript_file FROM squads WHERE id = ?`, sq.ID).Scan(&storedFile))
+	storedPath := filepath.Join(db.transcriptDir, storedFile)
+	expiredAt := time.Now().Add(-squadTranscriptMaxRetention - time.Minute)
+	require.NoError(t, os.Chtimes(storedPath, expiredAt, expiredAt))
+
+	got, err := db.SquadDeletionTranscript(sq.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "unavailable", got.Name)
+	assert.Equal(t, squadTranscriptUnavailableType, got.ContentType)
+	assert.Equal(t, []byte(squadTranscriptExpiredNote), got.Data)
+	assert.False(t, got.LogSent)
+	_, err = os.Stat(storedPath)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+
+	var file, checksum, note string
+	require.NoError(t, db.conn.QueryRow(`SELECT deletion_transcript_file, deletion_transcript_sha256,
+		deletion_transcript_note FROM squads WHERE id = ?`, sq.ID).Scan(&file, &checksum, &note))
+	assert.Empty(t, file)
+	assert.Empty(t, checksum)
+	assert.Equal(t, squadTranscriptExpiredNote, note)
+	assert.ErrorContains(t, db.DeleteSquad(sq.ID, time.Unix(200, 0)), "transcript delivery is resolved")
+	require.NoError(t, db.MarkSquadDeletionLogSent(sq.ID))
+	require.NoError(t, db.DeleteSquad(sq.ID, time.Unix(200, 0)))
+}
+
+func TestNewDBExpiresStalePendingSquadTranscript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stale-transcript.db")
+	db, err := NewDB(path)
+	require.NoError(t, err)
+	sq, err := db.CreateSquad(Squad{GuildID: "g", Name: "Squad Axolotl"}, []string{"a"}, time.Unix(100, 0))
+	require.NoError(t, err)
+	require.NoError(t, db.SaveSquadDeletionTranscript(sq.ID, SquadDeletionTranscript{
+		Name: "transcript.txt", ContentType: "text/plain", Data: []byte("private chat"),
+	}))
+	var storedFile string
+	require.NoError(t, db.conn.QueryRow(`SELECT deletion_transcript_file FROM squads WHERE id = ?`, sq.ID).Scan(&storedFile))
+	storedPath := filepath.Join(db.transcriptDir, storedFile)
+	expiredAt := time.Now().Add(-squadTranscriptMaxRetention - time.Minute)
+	require.NoError(t, os.Chtimes(storedPath, expiredAt, expiredAt))
+	require.NoError(t, db.Close())
+
+	db, err = NewDB(path)
+	require.NoError(t, err)
+	defer db.Close()
+	got, err := db.SquadDeletionTranscript(sq.ID)
+	require.NoError(t, err)
+	assert.Equal(t, squadTranscriptUnavailableType, got.ContentType)
+	assert.Equal(t, []byte(squadTranscriptExpiredNote), got.Data)
+	_, err = os.Stat(storedPath)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestDeliveredSquadTranscriptFileAlsoExpires(t *testing.T) {
+	db := newSquadDB(t)
+	sq, err := db.CreateSquad(Squad{GuildID: "g", Name: "Squad Axolotl"}, []string{"a"}, time.Unix(100, 0))
+	require.NoError(t, err)
+	require.NoError(t, db.SaveSquadDeletionTranscript(sq.ID, SquadDeletionTranscript{
+		Name: "transcript.txt", ContentType: "text/plain", Data: []byte("private chat"),
+	}))
+	require.NoError(t, db.MarkSquadDeletionLogSent(sq.ID))
+
+	var storedFile string
+	require.NoError(t, db.conn.QueryRow(`SELECT deletion_transcript_file FROM squads WHERE id = ?`, sq.ID).Scan(&storedFile))
+	storedPath := filepath.Join(db.transcriptDir, storedFile)
+	expiredAt := time.Now().Add(-squadTranscriptMaxRetention - time.Minute)
+	require.NoError(t, os.Chtimes(storedPath, expiredAt, expiredAt))
+
+	got, err := db.SquadDeletionTranscript(sq.ID)
+	require.NoError(t, err)
+	assert.True(t, got.LogSent)
+	assert.Equal(t, "transcript.txt", got.Name)
+	_, err = os.Stat(storedPath)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	var file string
+	require.NoError(t, db.conn.QueryRow(`SELECT deletion_transcript_file FROM squads WHERE id = ?`, sq.ID).Scan(&file))
+	assert.Empty(t, file)
+	require.NoError(t, db.DeleteSquad(sq.ID, time.Unix(200, 0)))
+}
+
 func TestMigrateSquadTranscriptBlobToDurableFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy.db")
 	db, err := NewDB(path)

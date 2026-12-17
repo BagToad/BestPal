@@ -879,6 +879,12 @@ type SquadDeletionTranscript struct {
 	LogSent     bool
 }
 
+const (
+	squadTranscriptUnavailableType = "application/x-bestpal-transcript-unavailable"
+	squadTranscriptMaxRetention    = 24 * time.Hour
+	squadTranscriptExpiredNote     = "transcript expired after 24 hours before delivery"
+)
+
 func (db *DB) SquadDeletionTranscript(id int64) (SquadDeletionTranscript, error) {
 	var transcript SquadDeletionTranscript
 	var file, checksum, note string
@@ -886,8 +892,31 @@ func (db *DB) SquadDeletionTranscript(id int64) (SquadDeletionTranscript, error)
 		deletion_transcript_file, deletion_transcript_sha256, deletion_transcript_note, deletion_file_log_sent
 		FROM squads WHERE id = ?`, id).
 		Scan(&transcript.Name, &transcript.ContentType, &file, &checksum, &note, &transcript.LogSent)
-	if err != nil || transcript.Name == "" || transcript.LogSent {
+	if err != nil || transcript.Name == "" {
 		return transcript, err
+	}
+	if file != "" {
+		path, err := db.squadTranscriptPath(file)
+		if err != nil {
+			return SquadDeletionTranscript{}, err
+		}
+		expired, err := db.expireSquadTranscriptIfStale(id, file, path, transcript.LogSent, time.Now())
+		if err != nil {
+			return SquadDeletionTranscript{}, err
+		}
+		if expired {
+			if transcript.LogSent {
+				return transcript, nil
+			}
+			return SquadDeletionTranscript{
+				Name:        "unavailable",
+				ContentType: squadTranscriptUnavailableType,
+				Data:        []byte(squadTranscriptExpiredNote),
+			}, nil
+		}
+	}
+	if transcript.LogSent {
+		return transcript, nil
 	}
 	if file == "" {
 		transcript.Data = []byte(note)
@@ -915,7 +944,7 @@ func (db *DB) SaveSquadDeletionTranscript(id int64, transcript SquadDeletionTran
 func (db *DB) saveSquadDeletionTranscript(id int64, transcript SquadDeletionTranscript, clearLegacy bool) error {
 	var file, checksum, note string
 	var created bool
-	if transcript.ContentType == "application/x-bestpal-transcript-unavailable" {
+	if transcript.ContentType == squadTranscriptUnavailableType {
 		note = string(transcript.Data)
 	} else {
 		var err error
@@ -951,6 +980,81 @@ func (db *DB) saveSquadDeletionTranscript(id int64, transcript SquadDeletionTran
 func (db *DB) MarkSquadDeletionLogSent(id int64) error {
 	_, err := db.conn.Exec(`UPDATE squads SET deletion_file_log_sent = 1 WHERE id = ?`, id)
 	return err
+}
+
+func (db *DB) expireSquadTranscriptIfStale(id int64, file, path string, logSent bool, now time.Time) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, fmt.Errorf("stat squad transcript: %w", err)
+	}
+	if info.ModTime().After(now.Add(-squadTranscriptMaxRetention)) {
+		return false, nil
+	}
+	query := `UPDATE squads SET deletion_transcript_file = '', deletion_transcript_sha256 = ''`
+	args := []any{id, file}
+	if !logSent {
+		query = `UPDATE squads SET
+			deletion_transcript_file_name = 'unavailable',
+			deletion_transcript_file_type = ?,
+			deletion_transcript_file = '',
+			deletion_transcript_sha256 = '',
+			deletion_transcript_note = ?,
+			deletion_file_log_sent = 0`
+		args = []any{squadTranscriptUnavailableType, squadTranscriptExpiredNote, id, file}
+	}
+	result, err := db.conn.Exec(query+` WHERE id = ? AND deletion_transcript_file = ?`, args...)
+	if err != nil {
+		return false, fmt.Errorf("expire squad transcript metadata: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("read expired squad transcript rows: %w", err)
+	}
+	if changed == 0 {
+		return false, sql.ErrNoRows
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, fmt.Errorf("remove expired squad transcript: %w", err)
+	}
+	if err := syncDirectory(db.transcriptDir); err != nil {
+		return true, fmt.Errorf("sync expired squad transcript removal: %w", err)
+	}
+	return true, nil
+}
+
+func (db *DB) expireStaleSquadTranscripts(now time.Time) error {
+	rows, err := db.conn.Query(`SELECT id, deletion_transcript_file, deletion_file_log_sent FROM squads
+		WHERE deletion_transcript_file != ''`)
+	if err != nil {
+		return err
+	}
+	type storedTranscript struct {
+		id      int64
+		file    string
+		logSent bool
+	}
+	var stored []storedTranscript
+	for rows.Next() {
+		var item storedTranscript
+		if err := rows.Scan(&item.id, &item.file, &item.logSent); err != nil {
+			rows.Close()
+			return err
+		}
+		stored = append(stored, item)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, item := range stored {
+		path, err := db.squadTranscriptPath(item.file)
+		if err != nil {
+			return err
+		}
+		if _, err := db.expireSquadTranscriptIfStale(item.id, item.file, path, item.logSent, now); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrateSquads adds columns introduced after the squads table was first
@@ -1159,7 +1263,10 @@ func (db *DB) migrateSquadTranscriptFiles() error {
 			return fmt.Errorf("externalize legacy squad transcript %d: %w", item.id, err)
 		}
 	}
-	return db.cleanupOrphanedSquadTranscripts(24 * time.Hour)
+	if err := db.expireStaleSquadTranscripts(time.Now()); err != nil {
+		return fmt.Errorf("expire stale squad transcripts: %w", err)
+	}
+	return db.cleanupOrphanedSquadTranscripts(squadTranscriptMaxRetention)
 }
 
 func (db *DB) cleanupOrphanedSquadTranscripts(minAge time.Duration) error {

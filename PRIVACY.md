@@ -1,0 +1,98 @@
+# BestPal Privacy Policy
+
+Last updated: December 17, 2026
+
+BestPal is a community bot operated for the r/GamerPals Discord server. This
+policy explains what Discord data BestPal processes, why it is used, how long
+it is retained, and how members can request deletion.
+
+## Data BestPal processes
+
+BestPal may process:
+
+- Discord user, server, channel, role, message, and thread identifiers.
+- Member information such as roles, display names, and server join times.
+- Data members provide to BestPal features, including game selections, Squad
+  preferences, event inventories, scores, and interaction responses.
+- Message text, embeds, attachments, and reactions needed for anti-scam
+  moderation, private moderator audit logs, message search, support-ticket and
+  Squad transcripts, and explicitly requested introduction lookups.
+
+BestPal does not use Discord data for advertising, data brokerage, user
+profiling, or eligibility decisions.
+
+## How data is used
+
+Discord data is used only to operate GamerPals community features, including:
+
+- New-member onboarding and temporary role management.
+- Moderation, anti-scam detection, and private audit records.
+- Looking-For-Group and Squad matching.
+- Community events, inventories, scores, and leaderboards.
+- Moderator-requested search exports and channel transcripts.
+- A role-gated assistant that responds when an authorized member explicitly
+  mentions it.
+
+## Storage and retention
+
+- Operational feature data is stored in a SQLite database hosted on encrypted
+  Azure storage for as long as it is needed to provide the applicable feature.
+- BestPal does not keep a separate off-platform database of message content.
+- When a Squad is deleted, its transcript may be written to an encrypted,
+  permission-restricted file while BestPal delivers it to a private moderator
+  channel in Discord. The file is deleted after successful delivery and has a
+  hard maximum retention period of 24 hours.
+- Support-ticket transcripts and moderator message-search exports are generated
+  in memory and delivered directly to Discord.
+- Message audit entries are posted into private moderator channels in Discord
+  and are not mirrored into an off-platform message database.
+- Images checked by ScamGuard are processed in memory and discarded. BestPal
+  stores only perceptual hashes of moderator-designated scam images.
+- Application log files, when enabled, are deleted after three days.
+
+## Service providers
+
+BestPal uses:
+
+- Microsoft Azure to host the application and its encrypted storage.
+- GitHub Copilot for on-demand inference when an authorized member explicitly
+  invokes the role-gated assistant.
+- GitHub Models for inference when BestPal automatically summarizes a closed
+  support ticket, or when a member invokes translation, introduction rollup,
+  or emoji-response features. The applicable message content is sent with each
+  request.
+- Twitch IGDB for game search and metadata. BestPal sends game search text, not
+  message history or member lists, to IGDB.
+
+Message content is not used to train or fine-tune AI or machine-learning
+models.
+
+## Data sharing
+
+BestPal does not sell Discord data or share it with advertisers or data
+brokers. Data is shared only with the service providers listed above as needed
+to operate BestPal, or when required by law.
+
+## Data deletion requests
+
+Members may request deletion by opening a private support ticket in the
+[GamerPals Discord server](https://discord.gg/gamerpals) and asking for the
+BestPal bot owner or a moderator. Do not post a Discord user ID in a public
+GitHub issue.
+
+Deletion is performed manually. We will locate and delete off-platform BestPal
+records associated with the requesting member's Discord user ID, except where
+retention is required for security, abuse prevention, or legal compliance.
+
+## Security
+
+BestPal data is encrypted at rest using Azure Storage encryption. Access to the
+production environment, secrets, database, and transcript files is restricted
+to the bot operator.
+
+## Changes and contact
+
+This policy may be updated when BestPal's functionality or data practices
+change. Questions or privacy requests should be submitted through a private
+support ticket in the
+[GamerPals Discord server](https://discord.gg/gamerpals).

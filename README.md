@@ -137,3 +137,9 @@ Copyright (c) 2025 Kynan Ware all rights reserved.
 ## Support
 
 For support, make a ticket in [GamerPals Discord server](https://discord.gg/gamerpals) or open an issue on GitHub.
+
+## Privacy
+
+See the [BestPal Privacy Policy](PRIVACY.md). Data deletion requests should be
+made through a private support ticket in the
+[GamerPals Discord server](https://discord.gg/gamerpals).

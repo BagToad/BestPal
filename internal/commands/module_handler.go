@@ -2,12 +2,16 @@ package commands
 
 import (
 	"fmt"
+	"strings"
+
+	"gamerpal/guard"
 	"gamerpal/internal/commands/modules/advent"
 	"gamerpal/internal/commands/modules/agentadapter"
 	"gamerpal/internal/commands/modules/ban"
 	"gamerpal/internal/commands/modules/config"
 	"gamerpal/internal/commands/modules/eventfeed"
 	"gamerpal/internal/commands/modules/fun"
+	guardmodule "gamerpal/internal/commands/modules/guard"
 	"gamerpal/internal/commands/modules/health"
 	"gamerpal/internal/commands/modules/help"
 	"gamerpal/internal/commands/modules/intro"
@@ -32,9 +36,8 @@ import (
 	internalConfig "gamerpal/internal/config"
 	"gamerpal/internal/database"
 	"gamerpal/internal/forumcache"
-	"strings"
-
 	"gamerpal/internal/igdbclient"
+
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -50,6 +53,11 @@ type ModuleHandler struct {
 
 // NewModuleHandler creates a new module-based command handler
 func NewModuleHandler(cfg *internalConfig.Config, session *discordgo.Session) *ModuleHandler {
+	return NewModuleHandlerWithGuard(cfg, session, guard.Noop{})
+}
+
+// NewModuleHandlerWithGuard creates a handler with an optional Discord provider.
+func NewModuleHandlerWithGuard(cfg *internalConfig.Config, session *discordgo.Session, engine guard.Engine) *ModuleHandler {
 	igdbClient := igdbclient.NewClient(cfg.GetIGDBClientID(), cfg.GetIGDBClientSecret())
 
 	db, err := database.NewDB(cfg.GetDatabasePath())
@@ -81,6 +89,7 @@ func NewModuleHandler(cfg *internalConfig.Config, session *discordgo.Session) *M
 			IGDBClient: igdbClient,
 			Session:    session,
 			ForumCache: fc,
+			Guard:      engine,
 		},
 	}
 
@@ -122,6 +131,8 @@ func (h *ModuleHandler) registerModules() {
 		{"advent", advent.New(h.deps)},
 		{"trivia", trivia.New(h.deps)},
 		{"health", health.New(h.deps)},
+		// Provider commands register last so they cannot replace existing commands.
+		{"guard", guardmodule.New(h.deps)},
 	}
 
 	for _, m := range modules {
@@ -148,10 +159,31 @@ func (h *ModuleHandler) GetDB() *database.DB {
 // GetForumCache exposes the forum cache service for event handlers.
 func (h *ModuleHandler) GetForumCache() *forumcache.Service { return h.deps.ForumCache }
 
+// Validate reports provider registration errors before Discord is contacted.
+func (h *ModuleHandler) Validate() error {
+	if mod := h.guardModule(); mod != nil {
+		return mod.Err()
+	}
+	return nil
+}
+
+func (h *ModuleHandler) guardModule() *guardmodule.Module {
+	mod, _ := h.GetModule("guard").(*guardmodule.Module)
+	return mod
+}
+
+func (h *ModuleHandler) hasGuardCommands() bool {
+	mod := h.guardModule()
+	return mod != nil && mod.HasCommands()
+}
+
 // RegisterCommands registers all slash commands with Discord using a single bulk overwrite call.
 // BulkOverwrite replaces the full command set atomically — any commands not in the list
 // (including development-only commands) are automatically removed by Discord.
 func (h *ModuleHandler) RegisterCommands(s *discordgo.Session) error {
+	if err := h.Validate(); err != nil {
+		return err
+	}
 	// Collect all production commands for a single bulk overwrite.
 	var cmds []*discordgo.ApplicationCommand
 	for _, c := range h.commands {
@@ -162,6 +194,9 @@ func (h *ModuleHandler) RegisterCommands(s *discordgo.Session) error {
 
 	registered, err := s.ApplicationCommandBulkOverwrite(s.State.User.ID, "", cmds)
 	if err != nil {
+		if h.hasGuardCommands() {
+			return guard.SafeError("bulk command registration failed", err)
+		}
 		return fmt.Errorf("bulk command registration failed: %w", err)
 	}
 
@@ -171,14 +206,18 @@ func (h *ModuleHandler) RegisterCommands(s *discordgo.Session) error {
 			c.ApplicationCommand.ID = rc.ID
 		}
 	}
-	h.config.Logger.Infof("Registered %d commands (bulk overwrite)", len(registered))
+	if h.hasGuardCommands() {
+		h.config.Logger.Info("Registered commands (bulk overwrite)")
+	} else {
+		h.config.Logger.Infof("Registered %d commands (bulk overwrite)", len(registered))
+	}
 
 	return nil
 }
 
 // HandleInteraction routes slash command interactions to appropriate handlers
 func (h *ModuleHandler) HandleInteraction(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if i.ApplicationCommandData().Name == "" {
+	if i == nil || i.Interaction == nil || i.ApplicationCommandData().Name == "" {
 		return
 	}
 
@@ -190,6 +229,9 @@ func (h *ModuleHandler) HandleInteraction(s *discordgo.Session, i *discordgo.Int
 
 // HandleComponentInteraction routes component interactions to appropriate module handlers
 func (h *ModuleHandler) HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if i == nil || i.Interaction == nil {
+		return
+	}
 	cid := i.MessageComponentData().CustomID
 
 	switch {
@@ -242,7 +284,10 @@ func (h *ModuleHandler) HandleComponentInteraction(s *discordgo.Session, i *disc
 			h.config.Logger.Warn("Trivia interaction received but trivia module not available")
 		}
 	default:
-		// LFG module handles all other component interactions
+		// LFG owns its existing IDs. Everything else may belong to a provider.
+		if !strings.HasPrefix(cid, "lfg_") && h.handleGuardInteraction(s, i) {
+			return
+		}
 		if lfgMod, ok := h.GetModule("lfg").(*lfg.Module); ok {
 			lfgMod.HandleComponent(s, i)
 		} else {
@@ -253,7 +298,11 @@ func (h *ModuleHandler) HandleComponentInteraction(s *discordgo.Session, i *disc
 
 // HandleModalSubmit routes modal submissions to appropriate module handlers
 func (h *ModuleHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if strings.HasPrefix(i.ModalSubmitData().CustomID, "config:") {
+	if i == nil || i.Interaction == nil {
+		return
+	}
+	cid := i.ModalSubmitData().CustomID
+	if strings.HasPrefix(cid, "config:") {
 		if cfgMod, ok := h.GetModule("config").(*config.Module); ok {
 			cfgMod.HandleModalSubmit(s, i)
 		} else {
@@ -261,7 +310,7 @@ func (h *ModuleHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Int
 		}
 		return
 	}
-	if strings.HasPrefix(i.ModalSubmitData().CustomID, "sp:") {
+	if strings.HasPrefix(cid, "sp:") {
 		if spMod, ok := h.GetModule("slidepuzzle").(*slidepuzzle.Module); ok {
 			spMod.HandleModalSubmit(s, i)
 		} else {
@@ -269,7 +318,7 @@ func (h *ModuleHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Int
 		}
 		return
 	}
-	if strings.HasPrefix(i.ModalSubmitData().CustomID, "sq:") {
+	if strings.HasPrefix(cid, "sq:") {
 		if sqMod, ok := h.GetModule("squads").(*squads.Module); ok {
 			sqMod.HandleModalSubmit(s, i)
 		} else {
@@ -277,7 +326,7 @@ func (h *ModuleHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Int
 		}
 		return
 	}
-	if strings.HasPrefix(i.ModalSubmitData().CustomID, "trivia:") {
+	if strings.HasPrefix(cid, "trivia:") {
 		if trivMod, ok := h.GetModule("trivia").(*trivia.Module); ok {
 			trivMod.HandleModalSubmit(s, i)
 		} else {
@@ -285,7 +334,10 @@ func (h *ModuleHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Int
 		}
 		return
 	}
-	// Otherwise the LFG module handles modal submissions
+	// The LFG modal keeps precedence; a provider may own other modal IDs.
+	if !strings.HasPrefix(cid, "lfg_") && h.handleGuardInteraction(s, i) {
+		return
+	}
 	if lfgMod, ok := h.GetModule("lfg").(*lfg.Module); ok {
 		lfgMod.HandleModalSubmit(s, i)
 	} else {
@@ -295,6 +347,9 @@ func (h *ModuleHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Int
 
 // HandleAutocomplete routes autocomplete requests to appropriate module handlers
 func (h *ModuleHandler) HandleAutocomplete(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if i == nil || i.Interaction == nil {
+		return
+	}
 	// Check which command is being autocompleted
 	commandName := i.ApplicationCommandData().Name
 
@@ -321,7 +376,18 @@ func (h *ModuleHandler) HandleAutocomplete(s *discordgo.Session, i *discordgo.In
 		} else {
 			h.config.Logger.Warn("Autocomplete received for " + commandName + " but score module not available")
 		}
+	default:
+		if mod := h.guardModule(); mod != nil && mod.HandlesCommand(commandName) {
+			mod.HandleAutocomplete(s, i)
+		}
 	}
+}
+
+func (h *ModuleHandler) handleGuardInteraction(s *discordgo.Session, i *discordgo.InteractionCreate) bool {
+	if mod := h.guardModule(); mod != nil {
+		return mod.HandleInteraction(s, i)
+	}
+	return false
 }
 
 // HandleReactionAdd routes message reaction events to modules that use them.
@@ -344,19 +410,35 @@ func (h *ModuleHandler) HandleReactionRemove(s *discordgo.Session, r *discordgo.
 func (h *ModuleHandler) UnregisterCommands(s *discordgo.Session) {
 	existingCommands, err := s.ApplicationCommands(s.State.User.ID, "")
 	if err != nil {
-		h.config.Logger.Warn("Error fetching existing commands: %v", err)
+		if h.hasGuardCommands() {
+			h.config.Logger.Warn("guard: error fetching existing commands")
+		} else {
+			h.config.Logger.Warn("Error fetching existing commands: %v", err)
+		}
 		return
 	}
 
 	for _, existingCmd := range existingCommands {
 		if _, exists := h.commands[existingCmd.Name]; exists {
 			err := s.ApplicationCommandDelete(s.State.User.ID, "", existingCmd.ID)
-			if err != nil {
-				h.config.Logger.Warn("Error deleting command %s: %v", existingCmd.Name, err)
-			} else {
-				h.config.Logger.Infof("Unregistered command: %s", existingCmd.Name)
-			}
+			h.logCommandUnregister(existingCmd.Name, err)
 		}
+	}
+}
+
+func (h *ModuleHandler) logCommandUnregister(name string, err error) {
+	if mod := h.guardModule(); mod != nil && mod.HandlesCommand(name) {
+		if err != nil {
+			h.config.Logger.Warn("guard: error deleting provider command")
+		} else {
+			h.config.Logger.Info("guard: unregistered provider command")
+		}
+		return
+	}
+	if err != nil {
+		h.config.Logger.Warn("Error deleting command %s: %v", name, err)
+	} else {
+		h.config.Logger.Infof("Unregistered command: %s", name)
 	}
 }
 

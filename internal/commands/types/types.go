@@ -1,6 +1,7 @@
 package types
 
 import (
+	"gamerpal/guard"
 	"gamerpal/internal/config"
 	"gamerpal/internal/database"
 	"gamerpal/internal/forumcache"
@@ -62,4 +63,5 @@ type Dependencies struct {
 	IGDBClient *igdbclient.Client
 	Session    *discordgo.Session
 	ForumCache *forumcache.Service
+	Guard      guard.Engine
 }

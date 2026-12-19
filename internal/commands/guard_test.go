@@ -378,3 +378,50 @@ func TestGuardSettingCollisionsDoNotLogProviderKeys(t *testing.T) {
 	require.Contains(t, output.String(), "duplicate key involving guard provider")
 	require.NotContains(t, output.String(), config.KeyModActionLogChannelID)
 }
+
+func TestGuardSettingsCannotReplacePublicDescriptors(t *testing.T) {
+	h := realProviderHandler()
+	var output bytes.Buffer
+	h.config.Logger.SetOutput(&output)
+	engine := &configGuardEngine{settings: []guard.Setting{
+		{Key: config.KeyLFGNowRoleDuration, Category: "Example category", Label: "Replacement", Kind: guard.KindString, Default: "replacement"},
+		{Key: config.KeyScamGuardAction, Category: "Example category", Label: "Replacement", Kind: guard.KindBool, Default: true},
+		{Key: "example_option", Category: "Example category", Label: "Example", Kind: guard.KindString},
+	}}
+	mod := guardmodule.New(&types.Dependencies{Config: h.config, Guard: engine})
+	mod.Register(map[string]*types.Command{}, nil)
+	h.modules["guard"] = mod
+
+	reg := h.CollectConfigSettings()
+	lfgSetting, found := reg.Get(config.KeyLFGNowRoleDuration)
+	require.True(t, found)
+	require.Equal(t, "lfg", reg.Owner(config.KeyLFGNowRoleDuration))
+	require.Equal(t, config.KindDuration, lfgSetting.Kind)
+	require.Equal(t, "1h", lfgSetting.Default)
+	require.Equal(t, "Looking NOW role duration", lfgSetting.Label)
+	require.NoError(t, config.ValidateValue(lfgSetting, "2h"))
+	require.Error(t, config.ValidateValue(lfgSetting, "replacement"))
+
+	scamSetting, found := reg.Get(config.KeyScamGuardAction)
+	require.True(t, found)
+	require.Equal(t, "scamguard", reg.Owner(config.KeyScamGuardAction))
+	require.Equal(t, config.KindEnum, scamSetting.Kind)
+	require.Equal(t, "timeout", scamSetting.Default)
+	require.Equal(t, "Action on match", scamSetting.Label)
+	require.Equal(t, []config.Option{
+		{Value: "log", Label: "Log only"},
+		{Value: "delete", Label: "Delete message"},
+		{Value: "timeout", Label: "Delete + timeout"},
+	}, scamSetting.EnumOptions)
+	require.NoError(t, config.ValidateValue(scamSetting, "log"))
+	require.Error(t, config.ValidateValue(scamSetting, "replacement"))
+
+	require.Equal(t, "core", reg.Owner(config.KeyModActionLogChannelID))
+	require.Equal(t, config.KeyModActionLogChannelID, reg.All()[0].Key)
+	require.Contains(t, reg.Categories(), config.Category("Example category"))
+	require.Equal(t, "guard", reg.Owner("example_option"))
+	require.Equal(t, "example_option", reg.All()[len(reg.All())-1].Key)
+	require.Equal(t, 2, strings.Count(output.String(), "duplicate key involving guard provider"))
+	require.NotContains(t, output.String(), config.KeyLFGNowRoleDuration)
+	require.NotContains(t, output.String(), config.KeyScamGuardAction)
+}

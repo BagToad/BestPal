@@ -39,8 +39,9 @@ intents are added to the existing set. An engine may also implement
 An engine can implement `guard.ConfigProvider` to declare per-guild settings
 for `/config`. It can also implement `guard.ConfigBinder` to receive a getter
 for stored guild overrides; when it returns `false`, the provider handles its
-own environment or default values. Settings support role and channel lists;
-channel lists can restrict selections to voice channels.
+own environment or default values. Existing module settings take precedence
+when keys overlap. Settings support role and channel lists; channel lists can
+restrict selections to voice channels.
 
 ## Common Tasks
 

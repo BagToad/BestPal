@@ -10,19 +10,24 @@ import (
 // declared by every module that implements config.ConfigProvider, plus a
 // built-in core provider for shared server channels.
 //
-// Mirrors CollectAgentTools: modules are visited in alphabetical order for
-// stable ordering, and duplicate keys are skipped with a warning so two
-// providers cannot silently fight over the same key.
+// Public modules are visited alphabetically for stable ordering, then the
+// optional guard provider runs last. Duplicate keys are skipped with a warning
+// so providers cannot silently replace existing settings.
 func (h *ModuleHandler) CollectConfigSettings() *config.Registry {
 	// Core provider first so shared server channels lead their categories,
-	// then modules alphabetically.
+	// then public modules alphabetically, then the optional provider.
 	providers := []namedProvider{{name: "core", provider: coreConfigProvider{}}}
 
 	names := make([]string, 0, len(h.modules))
 	for name := range h.modules {
-		names = append(names, name)
+		if name != "guard" {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
+	if _, exists := h.modules["guard"]; exists {
+		names = append(names, "guard")
+	}
 	for _, name := range names {
 		if cp, ok := h.modules[name].(config.ConfigProvider); ok {
 			providers = append(providers, namedProvider{name: name, provider: cp})

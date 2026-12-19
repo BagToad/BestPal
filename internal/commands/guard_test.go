@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"gamerpal/guard"
 	guardmodule "gamerpal/internal/commands/modules/guard"
 	"gamerpal/internal/commands/modules/lfg"
 	"gamerpal/internal/commands/types"
@@ -43,6 +44,16 @@ func (e *testGuardEngine) RegisterHandlers(add func(any) func()) {
 }
 
 func (e *testGuardEngine) Intents() discordgo.Intent { return e.intents }
+
+type configGuardEngine struct {
+	testGuardEngine
+	settings []guard.Setting
+	get      func(string, string) (string, bool)
+}
+
+func (e *configGuardEngine) ConfigSettings() []guard.Setting { return e.settings }
+
+func (e *configGuardEngine) BindConfig(get func(string, string) (string, bool)) { e.get = get }
 
 type guardRoundTripper func(*http.Request) (*http.Response, error)
 
@@ -311,4 +322,59 @@ func TestGuardRegistersTypedAndRawDiscordEvents(t *testing.T) {
 		reflect.TypeFor[*discordgo.AutoModerationActionExecution](),
 		reflect.TypeFor[*discordgo.Event](),
 	}, events)
+}
+
+func TestGuardSettingsAreCollectedIntoPublicRegistry(t *testing.T) {
+	cfg := config.NewMockConfig(map[string]any{"database_path": filepath.Join(t.TempDir(), "commands.db")})
+	session, err := discordgo.New("Bot test")
+	require.NoError(t, err)
+	engine := &configGuardEngine{settings: []guard.Setting{
+		{Key: "example_role", Category: "Example category", Label: "Example roles", Kind: guard.KindRoleList},
+		{Key: "example_channels", Category: "Example category", Label: "Example channels", Kind: guard.KindChannelList, VoiceChannelOnly: true},
+		{Key: "example_bool", Category: guard.CategoryMisc, Label: "Example switch", Kind: guard.KindBool, Default: true},
+	}}
+	h := NewModuleHandlerWithGuard(cfg, session, engine)
+	t.Cleanup(func() { require.NoError(t, h.GetDB().Close()) })
+	reg := h.CollectConfigSettings()
+	cfg.ApplyRegistry(reg)
+	require.Contains(t, reg.Categories(), config.Category("Example category"))
+	require.Len(t, reg.ByCategory("Example category"), 2)
+	st, ok := reg.Get("example_role")
+	require.True(t, ok)
+	require.Equal(t, config.KindRoleList, st.Kind)
+	require.Equal(t, "guard", reg.Owner("example_role"))
+	require.True(t, reg.HasOwner("guard"))
+	require.Equal(t, "core", reg.Owner(config.KeyModActionLogChannelID))
+	st, ok = reg.Get("example_channels")
+	require.True(t, ok)
+	require.True(t, st.VoiceChannelOnly)
+	st, ok = reg.Get("example_bool")
+	require.True(t, ok)
+	require.Equal(t, true, st.Default)
+	require.NotNil(t, engine.get)
+	require.NoError(t, cfg.ForGuild("guild").SetOverride("example_bool", "false", "editor"))
+	raw, found := engine.get("guild", "example_bool")
+	require.True(t, found)
+	require.Equal(t, "false", raw)
+
+	_, mod := newGuardHandler(t, nil)
+	require.Nil(t, mod.ConfigSettings())
+}
+
+func TestGuardSettingCollisionsDoNotLogProviderKeys(t *testing.T) {
+	cfg := config.NewMockConfig(nil)
+	var output bytes.Buffer
+	cfg.Logger.SetOutput(&output)
+	engine := &configGuardEngine{settings: []guard.Setting{{
+		Key: config.KeyModActionLogChannelID, Category: guard.CategoryMisc, Kind: guard.KindString,
+	}}}
+	h := &ModuleHandler{config: cfg, modules: map[string]types.CommandModule{
+		"guard": guardmodule.New(&types.Dependencies{Config: cfg, Guard: engine}),
+	}}
+	reg := h.CollectConfigSettings()
+	st, found := reg.Get(config.KeyModActionLogChannelID)
+	require.True(t, found)
+	require.Equal(t, "Mod action log", st.Label)
+	require.Contains(t, output.String(), "duplicate key involving guard provider")
+	require.NotContains(t, output.String(), config.KeyModActionLogChannelID)
 }

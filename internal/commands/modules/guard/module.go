@@ -30,7 +30,19 @@ func New(deps *types.Dependencies) *Module {
 	return &Module{engine: engine, config: cfg, commands: make(map[string]struct{})}
 }
 
-func (m *Module) Register(cmds map[string]*types.Command, _ *types.Dependencies) {
+func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependencies) {
+	if deps != nil && deps.Config != nil {
+		m.config = deps.Config
+	}
+	if binder, ok := m.provider().(guard.ConfigBinder); ok && m.config != nil {
+		cfg := m.config
+		binder.BindConfig(func(guildID, key string) (string, bool) {
+			return cfg.ForGuild(guildID).OverrideValue(key)
+		})
+	}
+	if cmds == nil {
+		cmds = make(map[string]*types.Command)
+	}
 	if m.commands == nil {
 		m.commands = make(map[string]struct{})
 	}
@@ -68,6 +80,39 @@ func (m *Module) Err() error { return m.err }
 
 func (m *Module) Service() types.ModuleService {
 	return guard.ServiceFor(m.provider())
+}
+
+func (m *Module) ConfigSettings() []config.Setting {
+	provider, ok := m.provider().(guard.ConfigProvider)
+	if !ok {
+		return nil
+	}
+	settings := provider.ConfigSettings()
+	if settings == nil {
+		return nil
+	}
+	out := make([]config.Setting, len(settings))
+	for n, st := range settings {
+		out[n] = config.Setting{
+			Key:              st.Key,
+			Category:         config.Category(st.Category),
+			Label:            st.Label,
+			Description:      st.Description,
+			Kind:             config.Kind(st.Kind),
+			Default:          st.Default,
+			Section:          st.Section,
+			TextChannelOnly:  st.TextChannelOnly,
+			VoiceChannelOnly: st.VoiceChannelOnly,
+			Validate:         st.Validate,
+		}
+		if st.EnumOptions != nil {
+			out[n].EnumOptions = make([]config.Option, len(st.EnumOptions))
+			for i, opt := range st.EnumOptions {
+				out[n].EnumOptions[i] = config.Option{Value: opt.Value, Label: opt.Label}
+			}
+		}
+	}
+	return out
 }
 
 func (m *Module) Intents() discordgo.Intent { return m.provider().Intents() }

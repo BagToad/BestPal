@@ -34,10 +34,14 @@ func (h *ModuleHandler) CollectConfigSettings() *config.Registry {
 	for _, np := range providers {
 		for _, s := range np.provider.ConfigSettings() {
 			if prev, exists := seen[s.Key]; exists {
-				h.config.Logger.Warnf(
-					"config settings: provider %q declares duplicate key %q (already provided by %q); skipping",
-					np.name, s.Key, prev,
-				)
+				if np.name == "guard" || prev == "guard" {
+					h.config.Logger.Warn("config settings: duplicate key involving guard provider; skipping")
+				} else {
+					h.config.Logger.Warnf(
+						"config settings: provider %q declares duplicate key %q (already provided by %q); skipping",
+						np.name, s.Key, prev,
+					)
+				}
 				continue
 			}
 			seen[s.Key] = np.name
@@ -50,7 +54,7 @@ func (h *ModuleHandler) CollectConfigSettings() *config.Registry {
 			actions = append(actions, ap.ConfigActions()...)
 		}
 	}
-	return config.NewRegistry(out).WithActions(actions)
+	return config.NewRegistry(out).WithOwners(seen).WithActions(actions)
 }
 
 type namedProvider struct {

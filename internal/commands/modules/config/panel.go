@@ -29,6 +29,7 @@ const (
 	maxButtonsPerRow   = 5
 	maxPanelComponents = 40
 	maxModalFields     = 5
+	maxSelectValues    = 25
 )
 
 // pageSep separates a category from its page number in customIDs.
@@ -399,20 +400,17 @@ func (m *Module) handlePick(s *discordgo.Session, i *discordgo.InteractionCreate
 	var note string
 	if len(vals) == 0 {
 		if err := gc.ClearOverride(key); err != nil {
-			m.config.Logger.Warnf("config panel: clear %s: %v", key, err)
+			m.logSettingError("clear", key, err)
 			note = "❌ Could not clear " + st.Label
 		} else {
 			note = "✅ Cleared " + st.Label
 		}
 	} else {
-		raw := vals[0]
-		if st.Kind == config.KindChannelList {
-			raw = strings.Join(vals, ",")
-		}
+		raw := pickedValue(st, vals)
 		if problem := pickProblem(st, i.MessageComponentData()); problem != "" {
 			note = "❌ " + problem
 		} else if err := gc.SetOverride(key, raw, interactionUserID(i)); err != nil {
-			m.config.Logger.Warnf("config panel: set %s: %v", key, err)
+			m.logSettingError("set", key, err)
 			note = "❌ Could not save " + st.Label
 		} else {
 			note = "✅ Saved " + st.Label
@@ -431,9 +429,14 @@ func (m *Module) handleToggle(s *discordgo.Session, i *discordgo.InteractionCrea
 	}
 	gc := m.config.ForGuild(i.GuildID)
 	next := !effBool(gc, key)
+	raw := strconv.FormatBool(next)
 	note := "✅ " + st.Label + " " + onOff(next)
-	if err := gc.SetOverride(key, strconv.FormatBool(next), interactionUserID(i)); err != nil {
-		m.config.Logger.Warnf("config panel: toggle %s: %v", key, err)
+	if st.Kind != config.KindBool {
+		note = "❌ " + st.Label + " is not a toggle."
+	} else if err := config.ValidateValue(st, raw); err != nil {
+		note = "❌ " + st.Label + ": " + err.Error()
+	} else if err := gc.SetOverride(key, raw, interactionUserID(i)); err != nil {
+		m.logSettingError("toggle", key, err)
 		note = "❌ Could not update " + st.Label
 	}
 	m.updateMessage(s, i, m.renderCategoryPage(i.GuildID, st.Category, m.pageOf(st.Category, key), note))
@@ -511,7 +514,7 @@ func (m *Module) handleEditModalSubmit(s *discordgo.Session, i *discordgo.Intera
 			raw := strings.TrimSpace(ti.Value)
 			if raw == "" {
 				if err := gc.ClearOverride(st.Key); err != nil {
-					m.config.Logger.Warnf("config panel: clear %s: %v", st.Key, err)
+					m.logSettingError("clear", st.Key, err)
 				}
 				continue
 			}
@@ -520,7 +523,7 @@ func (m *Module) handleEditModalSubmit(s *discordgo.Session, i *discordgo.Intera
 				continue
 			}
 			if err := gc.SetOverride(st.Key, raw, userID); err != nil {
-				m.config.Logger.Warnf("config panel: set %s: %v", st.Key, err)
+				m.logSettingError("set", st.Key, err)
 				errs = append(errs, fmt.Sprintf("%s: could not save", st.Label))
 				continue
 			}
@@ -538,13 +541,25 @@ func (m *Module) handleEditModalSubmit(s *discordgo.Session, i *discordgo.Intera
 	m.updateMessage(s, i, m.renderCategoryPage(i.GuildID, cat, page, note))
 }
 
+func (m *Module) logSettingError(action, key string, err error) {
+	if m.config.Registry().Owner(key) == "guard" {
+		m.config.Logger.Warnf("config panel: %s provider setting failed", action)
+		return
+	}
+	m.config.Logger.Warnf("config panel: %s %s: %v", action, key, err)
+}
+
 // updateMessage edits the originating panel message in place.
 func (m *Module) updateMessage(s *discordgo.Session, i *discordgo.InteractionCreate, data *discordgo.InteractionResponseData) {
 	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseUpdateMessage,
 		Data: data,
 	}); err != nil {
-		m.config.Logger.Warnf("config panel: update message: %v", err)
+		if m.config.Registry().HasOwner("guard") {
+			m.config.Logger.Warn("config panel: update message failed")
+		} else {
+			m.config.Logger.Warnf("config panel: update message: %v", err)
+		}
 	}
 }
 
@@ -565,6 +580,10 @@ func effectiveRaw(gc *config.GuildConfig, st config.Setting) (string, bool) {
 
 // effRaw is effectiveRaw by key, ignoring the override flag.
 func effRaw(gc *config.GuildConfig, key string) string {
+	if st, ok := gc.Registry().Get(key); ok {
+		raw, _ := effectiveRaw(gc, st)
+		return raw
+	}
 	if ov, ok := gc.OverrideValue(key); ok {
 		return ov
 	}
@@ -588,8 +607,20 @@ func formatValue(st config.Setting, raw string) string {
 		return "<#" + raw + ">"
 	case config.KindRole:
 		return "<@&" + raw + ">"
+	case config.KindRoleList:
+		parts := splitCSV(raw)
+		if len(parts) == 0 {
+			return "_not set_"
+		}
+		for idx, p := range parts {
+			parts[idx] = "<@&" + p + ">"
+		}
+		return strings.Join(parts, ", ")
 	case config.KindChannelList:
 		parts := splitCSV(raw)
+		if len(parts) == 0 {
+			return "_not set_"
+		}
 		for idx, p := range parts {
 			parts[idx] = "<#" + p + ">"
 		}
@@ -625,6 +656,19 @@ func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 			sm.DefaultValues = []discordgo.SelectMenuDefaultValue{{ID: raw, Type: discordgo.SelectMenuDefaultValueRole}}
 		}
 		return sm
+	case config.KindRoleList:
+		ids := splitCSV(raw)
+		sm := discordgo.SelectMenu{
+			MenuType:    discordgo.RoleSelectMenu,
+			CustomID:    pickID(st.Key),
+			Placeholder: "Select roles (deselect all to clear)",
+			MinValues:   new(0),
+			MaxValues:   maxSelectValues,
+		}
+		for _, id := range ids[:min(len(ids), maxSelectValues)] {
+			sm.DefaultValues = append(sm.DefaultValues, discordgo.SelectMenuDefaultValue{ID: id, Type: discordgo.SelectMenuDefaultValueRole})
+		}
+		return sm
 	case config.KindChannelList:
 		ids := splitCSV(raw)
 		sm := discordgo.SelectMenu{
@@ -632,10 +676,10 @@ func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 			CustomID:     pickID(st.Key),
 			Placeholder:  "Select channels (deselect all to clear)",
 			MinValues:    new(0),
-			MaxValues:    25,
-			ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText, discordgo.ChannelTypeGuildNews},
+			MaxValues:    maxSelectValues,
+			ChannelTypes: listChannelTypes(st),
 		}
-		for _, id := range ids {
+		for _, id := range ids[:min(len(ids), maxSelectValues)] {
 			sm.DefaultValues = append(sm.DefaultValues, discordgo.SelectMenuDefaultValue{ID: id, Type: discordgo.SelectMenuDefaultValueChannel})
 		}
 		return sm
@@ -668,21 +712,76 @@ func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 	}
 }
 
-// pickProblem explains why a picked value can't be saved, or returns "".
-func pickProblem(st config.Setting, data discordgo.MessageComponentInteractionData) string {
-	if !st.TextChannelOnly || len(data.Values) == 0 {
+func pickedValue(st config.Setting, values []string) string {
+	if len(values) == 0 {
 		return ""
 	}
-	ch := data.Resolved.Channels[data.Values[0]]
-	if ch == nil || ch.Type != discordgo.ChannelTypeGuildText {
-		return st.Label + " must be a regular text channel."
+	if isListKind(st.Kind) {
+		return strings.Join(values, ",")
+	}
+	return values[0]
+}
+
+func isListKind(k config.Kind) bool {
+	return k == config.KindRoleList || k == config.KindChannelList
+}
+
+// pickProblem explains why a picked value can't be saved, or returns "".
+func pickProblem(st config.Setting, data discordgo.MessageComponentInteractionData) string {
+	if len(data.Values) == 0 {
+		return ""
+	}
+	if !isSelectKind(st.Kind) {
+		return st.Label + " is not a picker."
+	}
+	if !isListKind(st.Kind) && len(data.Values) > 1 {
+		return st.Label + " accepts only one selection."
+	}
+	if isListKind(st.Kind) && len(data.Values) > maxSelectValues {
+		return st.Label + " accepts at most 25 selections."
+	}
+	if st.Kind == config.KindChannel || st.Kind == config.KindChannelList {
+		if st.VoiceChannelOnly {
+			for _, id := range data.Values {
+				ch := data.Resolved.Channels[id]
+				if ch == nil || ch.Type != discordgo.ChannelTypeGuildVoice {
+					return st.Label + " must select only voice channels."
+				}
+			}
+		} else if st.TextChannelOnly {
+			for _, id := range data.Values {
+				ch := data.Resolved.Channels[id]
+				if ch == nil || ch.Type != discordgo.ChannelTypeGuildText {
+					return st.Label + " must be a regular text channel."
+				}
+			}
+		}
+	}
+	if err := config.ValidateValue(st, pickedValue(st, data.Values)); err != nil {
+		return st.Label + ": " + err.Error()
 	}
 	return ""
+}
+
+func listChannelTypes(st config.Setting) []discordgo.ChannelType {
+	if st.VoiceChannelOnly {
+		return []discordgo.ChannelType{discordgo.ChannelTypeGuildVoice}
+	}
+	if st.TextChannelOnly {
+		return []discordgo.ChannelType{discordgo.ChannelTypeGuildText}
+	}
+	return []discordgo.ChannelType{discordgo.ChannelTypeGuildText, discordgo.ChannelTypeGuildNews}
 }
 
 func channelTypesFor(st config.Setting) []discordgo.ChannelType {
 	if st.Kind == config.KindCategory {
 		return []discordgo.ChannelType{discordgo.ChannelTypeGuildCategory}
+	}
+	if st.Kind == config.KindChannelList {
+		return listChannelTypes(st)
+	}
+	if st.VoiceChannelOnly {
+		return []discordgo.ChannelType{discordgo.ChannelTypeGuildVoice}
 	}
 	if st.TextChannelOnly {
 		return []discordgo.ChannelType{discordgo.ChannelTypeGuildText}
@@ -697,7 +796,7 @@ func channelTypesFor(st config.Setting) []discordgo.ChannelType {
 
 func isSelectKind(k config.Kind) bool {
 	switch k {
-	case config.KindChannel, config.KindCategory, config.KindRole, config.KindChannelList, config.KindEnum:
+	case config.KindChannel, config.KindCategory, config.KindRole, config.KindRoleList, config.KindChannelList, config.KindEnum:
 		return true
 	default:
 		return false

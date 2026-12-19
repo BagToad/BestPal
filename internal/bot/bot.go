@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"gamerpal/internal/commands/modules/advent"
 	"math/rand/v2"
 	"os"
 	"os/signal"
@@ -14,10 +13,13 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 
+	"gamerpal/guard"
 	"gamerpal/internal/agentengine"
 	"gamerpal/internal/commands"
+	"gamerpal/internal/commands/modules/advent"
 	"gamerpal/internal/commands/modules/agentadapter"
 	"gamerpal/internal/commands/modules/eventfeed"
+	guardmodule "gamerpal/internal/commands/modules/guard"
 	"gamerpal/internal/commands/modules/health"
 	"gamerpal/internal/commands/modules/intro"
 	nineteeneightyfour "gamerpal/internal/commands/modules/nineteeneightyfour"
@@ -70,8 +72,19 @@ func New(cfg *config.Config) (*Bot, error) {
 		return nil, fmt.Errorf("error creating Discord session: %w", err)
 	}
 
+	engine, err := guard.New(session)
+	if err != nil {
+		return nil, fmt.Errorf("error initializing guard provider: %w", err)
+	}
+	return newWithEngine(cfg, session, engine)
+}
+
+func newWithEngine(cfg *config.Config, session *discordgo.Session, engine guard.Engine) (*Bot, error) {
 	// Create modular command handler
-	handler := commands.NewModuleHandler(cfg, session)
+	handler := commands.NewModuleHandlerWithGuard(cfg, session, engine)
+	if err := handler.Validate(); err != nil {
+		return nil, err
+	}
 
 	bot := &Bot{
 		session:              session,
@@ -104,6 +117,10 @@ func New(cfg *config.Config) (*Bot, error) {
 
 	// Set intents - we need guild, member, message, message content, direct message, message reaction, and guild scheduled event intents
 	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMembers | discordgo.IntentsGuildMessages | discordgo.IntentMessageContent | discordgo.IntentDirectMessages | discordgo.IntentsGuildMessageReactions | discordgo.IntentsGuildScheduledEvents
+	if mod, ok := handler.GetModule("guard").(*guardmodule.Module); ok {
+		session.Identify.Intents |= mod.Intents()
+		mod.RegisterHandlers(session.AddHandler)
+	}
 
 	// Enable per-channel message caching so the 1984 module can show the
 	// "before" version of edited and deleted messages. discordgo populates

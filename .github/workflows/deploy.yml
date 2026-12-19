@@ -12,6 +12,7 @@ on:
       # Include any source-tree path that affects the built binary or container,
       # not just *.go, so embedded assets (//go:embed *.gif etc.) also trigger.
       - "cmd/**"
+      - "guard/**"
       - "internal/**"
       - "go.mod"
       - "go.sum"

@@ -22,6 +22,27 @@ internal/commands/
 - **Dependencies**: Shared resources (Config, DB, IGDB Client, Session)
 - **CommandModule Interface**: Contract all modules implement via `Register()`
 
+### Optional Discord Provider
+
+`guard.Engine` provides a build-time integration point. A provider can register
+an engine or a session-aware factory with `guard.RegisterEngine` or
+`guard.RegisterFactory` before `bot.New`. The default engine adds no commands,
+event handlers, or gateway intents.
+
+Providers return application command definitions and handle interactions they
+own. Component and modal handlers return `false` for unowned IDs so existing
+modules retain their fallback routing. Event handlers use DiscordGo's
+`Session.AddHandler` signature, including raw gateway handlers. Requested
+intents are added to the existing set. An engine may also implement
+`guard.Service` to use normal module service and scheduler registration.
+
+An engine can implement `guard.ConfigProvider` to declare per-guild settings
+for `/config`. It can also implement `guard.ConfigBinder` to receive a getter
+for stored guild overrides; when it returns `false`, the provider handles its
+own environment or default values. Existing module settings take precedence
+when keys overlap. Settings support role and channel lists; channel lists can
+restrict selections to voice channels.
+
 ## Common Tasks
 
 ### Adding a Simple Command

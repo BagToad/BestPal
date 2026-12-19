@@ -103,6 +103,11 @@ func ValidateEnum(opts []Option) func(string) error {
 // (channel/role/category/list) are sourced from Discord selects and are not
 // re-validated here.
 func ValidateValue(s Setting, raw string) error {
+	if s.Kind == KindEnum && len(s.EnumOptions) > 0 {
+		if err := ValidateEnum(s.EnumOptions)(raw); err != nil {
+			return err
+		}
+	}
 	if s.Validate != nil {
 		return s.Validate(raw)
 	}

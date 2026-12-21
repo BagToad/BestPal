@@ -438,7 +438,7 @@ func (m *Module) handlePick(s *discordgo.Session, i *discordgo.InteractionCreate
 			m.logSettingError("clear", key, err)
 			note = "❌ Could not clear " + st.Label
 		} else {
-			note = "✅ Cleared " + st.Label
+			note = "✅ Default restored for " + st.Label
 		}
 	} else {
 		raw := pickedValue(st, vals)
@@ -712,14 +712,14 @@ func formatValue(st config.Setting, raw string) string {
 }
 
 // buildSelect returns the select component for a picker-kind setting, with the
-// current value pre-selected. MinValues 0 lets the admin deselect to clear.
+// current value pre-selected. MinValues 0 lets the admin restore the default.
 func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 	switch st.Kind {
 	case config.KindRole:
 		sm := discordgo.SelectMenu{
 			MenuType:    discordgo.RoleSelectMenu,
 			CustomID:    pickID(st.Key),
-			Placeholder: "Select a role (deselect to clear)",
+			Placeholder: "Select a role. Deselect to restore default",
 			MinValues:   new(0),
 			MaxValues:   1,
 		}
@@ -732,7 +732,7 @@ func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 		sm := discordgo.SelectMenu{
 			MenuType:    discordgo.RoleSelectMenu,
 			CustomID:    pickID(st.Key),
-			Placeholder: "Select roles (deselect all to clear)",
+			Placeholder: "Select roles. Deselect all to restore default",
 			MinValues:   new(0),
 			MaxValues:   maxSelectValues,
 		}
@@ -745,7 +745,7 @@ func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 		sm := discordgo.SelectMenu{
 			MenuType:     discordgo.ChannelSelectMenu,
 			CustomID:     pickID(st.Key),
-			Placeholder:  "Select channels (deselect all to clear)",
+			Placeholder:  "Select channels. Deselect all to restore default",
 			MinValues:    new(0),
 			MaxValues:    maxSelectValues,
 			ChannelTypes: listChannelTypes(st),
@@ -758,9 +758,11 @@ func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 		selected := make(map[string]bool)
 		values := []string{raw}
 		maxValues := 1
+		placeholder := "Select an option. Deselect to restore default"
 		if st.Kind == config.KindEnumList {
 			values = splitCSV(raw)
 			maxValues = min(len(st.EnumOptions), maxSelectValues)
+			placeholder = "Select options. Deselect all to restore default"
 		}
 		for _, value := range values {
 			if opt, ok := config.MatchOption(st.EnumOptions, value); ok {
@@ -774,7 +776,7 @@ func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 		return discordgo.SelectMenu{
 			MenuType:    discordgo.StringSelectMenu,
 			CustomID:    pickID(st.Key),
-			Placeholder: "Select an option (deselect to reset)",
+			Placeholder: placeholder,
 			MinValues:   new(0),
 			MaxValues:   maxValues,
 			Options:     opts,
@@ -783,7 +785,7 @@ func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 		sm := discordgo.SelectMenu{
 			MenuType:     discordgo.ChannelSelectMenu,
 			CustomID:     pickID(st.Key),
-			Placeholder:  "Select (deselect to clear)",
+			Placeholder:  "Select a value. Deselect to restore default",
 			MinValues:    new(0),
 			MaxValues:    1,
 			ChannelTypes: channelTypesFor(st),
@@ -904,11 +906,11 @@ func isSelectKind(k config.Kind) bool {
 func placeholderFor(st config.Setting) string {
 	switch st.Kind {
 	case config.KindInt:
-		return "whole number (blank to reset)"
+		return "whole number (blank restores default)"
 	case config.KindDuration:
 		return "5m, 2h or 30s (blank restores default)"
 	default:
-		return "blank to reset"
+		return "blank restores default"
 	}
 }
 

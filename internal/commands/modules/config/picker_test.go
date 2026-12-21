@@ -87,6 +87,29 @@ func pickerInteraction(values []string, resolved map[string]*discordgo.Channel) 
 	return i
 }
 
+func TestResetControlCopy(t *testing.T) {
+	for _, tc := range []struct {
+		kind        config.Kind
+		placeholder string
+	}{
+		{config.KindChannel, "Select a value. Deselect to restore default"},
+		{config.KindCategory, "Select a value. Deselect to restore default"},
+		{config.KindRole, "Select a role. Deselect to restore default"},
+		{config.KindRoleList, "Select roles. Deselect all to restore default"},
+		{config.KindChannelList, "Select channels. Deselect all to restore default"},
+		{config.KindEnum, "Select an option. Deselect to restore default"},
+		{config.KindEnumList, "Select options. Deselect all to restore default"},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			menu := buildSelect(config.Setting{Kind: tc.kind, EnumOptions: []config.Option{{Value: "example", Label: "Example"}}}, "").(discordgo.SelectMenu)
+			require.Equal(t, tc.placeholder, menu.Placeholder)
+		})
+	}
+	require.Equal(t, "whole number (blank restores default)", placeholderFor(config.Setting{Kind: config.KindInt}))
+	require.Equal(t, "blank restores default", placeholderFor(config.Setting{Kind: config.KindString}))
+	require.Equal(t, "5m, 2h or 30s (blank restores default)", placeholderFor(config.Setting{Kind: config.KindDuration}))
+}
+
 func TestRoleAndVoiceListControls(t *testing.T) {
 	roles := config.Setting{Key: "roles", Kind: config.KindRoleList}
 	require.True(t, isSelectKind(roles.Kind))
@@ -193,6 +216,7 @@ func TestPickerSavesRoleAndVoiceListsAndValidatesBeforeSaving(t *testing.T) {
 	raw, found = gc.OverrideValue("roles")
 	require.False(t, found)
 	require.Empty(t, raw)
+	require.Contains(t, (*responses)[len(*responses)-1], "Default restored for Roles")
 
 	channels := map[string]*discordgo.Channel{
 		"v1": {Type: discordgo.ChannelTypeGuildVoice}, "v2": {Type: discordgo.ChannelTypeGuildVoice}, "t1": {Type: discordgo.ChannelTypeGuildText},
@@ -421,7 +445,7 @@ func TestContextualResetsValidateResolvedFallbackBeforeClearing(t *testing.T) {
 				require.Equal(t, []string{fallback, fallback}, engine.inputs)
 				require.Equal(t, [][2]string{{"guild-a", fallback}, {"guild-b", fallback}}, engine.guildInputs)
 				require.Contains(t, (*responses)[len(*responses)-1], "incompatible value")
-				require.NotContains(t, (*responses)[len(*responses)-1], "Cleared")
+				require.NotContains(t, (*responses)[len(*responses)-1], "Default restored")
 				require.NotContains(t, (*responses)[len(*responses)-1], "Saved")
 			})
 		}
@@ -520,6 +544,7 @@ func TestEnumListLabelsAliasesCanonicalEditsAndContextualReset(t *testing.T) {
 	m.handlePick(s, pickerInteraction(nil, nil), "choices")
 	_, found = gc.OverrideValue("choices")
 	require.False(t, found)
+	require.Contains(t, (*responses)[len(*responses)-1], "Default restored for Example choices")
 	require.Equal(t, []string{"guild:alpha,beta", "guild:beta", "guild:beta"}, calls)
 	require.Equal(t, "Second choice", formatValue(st, effRaw(gc, "choices")))
 }

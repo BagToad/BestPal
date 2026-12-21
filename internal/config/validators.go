@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -89,22 +90,57 @@ func ValidateBool(s string) error {
 // ValidateEnum returns a validator that accepts only one of the option values.
 func ValidateEnum(opts []Option) func(string) error {
 	return func(s string) error {
-		for _, o := range opts {
-			if o.Value == s {
-				return nil
-			}
+		if _, ok := MatchOption(opts, s); ok {
+			return nil
 		}
 		return fmt.Errorf("must be one of the listed options")
 	}
 }
 
+// MatchOption resolves canonical values before considering legacy aliases.
+func MatchOption(opts []Option, value string) (Option, bool) {
+	for _, opt := range opts {
+		if opt.Value == value {
+			return opt, true
+		}
+	}
+	for _, opt := range opts {
+		if slices.Contains(opt.Aliases, value) {
+			return opt, true
+		}
+	}
+	return Option{}, false
+}
+
+// ValidateEnumList accepts a CSV list with no repeated canonical choices.
+func ValidateEnumList(opts []Option) func(string) error {
+	return func(raw string) error {
+		seen := make(map[string]bool)
+		for _, value := range splitTrimCSV(raw) {
+			opt, ok := MatchOption(opts, value)
+			if !ok {
+				return fmt.Errorf("must use only the listed options")
+			}
+			if seen[opt.Value] {
+				return fmt.Errorf("select each option only once")
+			}
+			seen[opt.Value] = true
+		}
+		return nil
+	}
+}
+
 // ValidateValue checks a raw string against a setting, using the setting's
-// custom Validate if present, otherwise validating by Kind. Picker kinds
-// (channel/role/category/list) are sourced from Discord selects and are not
-// re-validated here.
+// custom Validate if present, otherwise validating by Kind. Channel and role
+// IDs are sourced from Discord selects and are not re-validated here.
 func ValidateValue(s Setting, raw string) error {
 	if s.Kind == KindEnum && len(s.EnumOptions) > 0 {
 		if err := ValidateEnum(s.EnumOptions)(raw); err != nil {
+			return err
+		}
+	}
+	if s.Kind == KindEnumList {
+		if err := ValidateEnumList(s.EnumOptions)(raw); err != nil {
 			return err
 		}
 	}

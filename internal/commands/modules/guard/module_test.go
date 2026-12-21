@@ -34,8 +34,9 @@ func TestConfigDescriptorConversion(t *testing.T) {
 		{
 			Key: "example", Category: guard.CategoryMisc, Label: "Example", Description: "A setting",
 			Kind: guard.KindEnum, Default: "first", EnumOptions: []guard.Option{
-				{Value: "first", Label: "First"}, {Value: "second", Label: "Second"},
+				{Value: "first", Label: "First", Aliases: []string{"old-first"}}, {Value: "second", Label: "Second"},
 			},
+			Topic: "Example topic", TopicDescription: "Example topic help",
 			Section: "Example section", TextChannelOnly: true, VoiceChannelOnly: true,
 			Validate: func(raw string) error {
 				if raw == "invalid" {
@@ -60,7 +61,9 @@ func TestConfigDescriptorConversion(t *testing.T) {
 	require.Equal(t, "A setting", settings[0].Description)
 	require.Equal(t, config.KindEnum, settings[0].Kind)
 	require.Equal(t, "first", settings[0].Default)
-	require.Equal(t, []config.Option{{Value: "first", Label: "First"}, {Value: "second", Label: "Second"}}, settings[0].EnumOptions)
+	require.Equal(t, []config.Option{{Value: "first", Label: "First", Aliases: []string{"old-first"}}, {Value: "second", Label: "Second"}}, settings[0].EnumOptions)
+	require.Equal(t, "Example topic", settings[0].Topic)
+	require.Equal(t, "Example topic help", settings[0].TopicDescription)
 	require.Equal(t, "Example section", settings[0].Section)
 	require.True(t, settings[0].TextChannelOnly)
 	require.True(t, settings[0].VoiceChannelOnly)
@@ -76,6 +79,8 @@ func TestConfigDescriptorConversion(t *testing.T) {
 	require.Nil(t, settings[2].ValidateForGuild)
 	require.Nil(t, New(nil).ConfigSettings())
 	require.Nil(t, New(&types.Dependencies{Guard: &configEngine{}}).ConfigSettings())
+	settings[0].EnumOptions[0].Aliases[0] = "changed"
+	require.Equal(t, "old-first", engine.settings[0].EnumOptions[0].Aliases[0])
 }
 
 func TestPublicConfigVocabularyMatchesInternalConfig(t *testing.T) {
@@ -86,6 +91,7 @@ func TestPublicConfigVocabularyMatchesInternalConfig(t *testing.T) {
 	require.Equal(t, string(config.KindChannelList), guard.KindChannelList)
 	require.Equal(t, string(config.KindBool), guard.KindBool)
 	require.Equal(t, string(config.KindEnum), guard.KindEnum)
+	require.Equal(t, string(config.KindEnumList), guard.KindEnumList)
 	require.Equal(t, string(config.KindInt), guard.KindInt)
 	require.Equal(t, string(config.KindDuration), guard.KindDuration)
 	require.Equal(t, string(config.KindString), guard.KindString)

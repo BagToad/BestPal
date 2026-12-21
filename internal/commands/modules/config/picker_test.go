@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -456,4 +457,132 @@ func TestLegacyResetSkipsValidationAndReportsClearFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEnumListLabelsAliasesCanonicalEditsAndContextualReset(t *testing.T) {
+	var calls []string
+	blockReset := false
+	st := config.Setting{
+		Key: "choices", Category: config.CategoryMisc, Label: "Example choices", Kind: config.KindEnumList, Default: "beta",
+		EnumOptions: []config.Option{
+			{Value: "alpha", Label: "First choice", Aliases: []string{"alpha-old", "alpha-v1"}},
+			{Value: "beta", Label: "Second choice"},
+		},
+		ValidateForGuild: func(guildID, raw string) error {
+			calls = append(calls, guildID+":"+raw)
+			if blockReset && raw == "beta" {
+				return errors.New("reset not allowed")
+			}
+			return nil
+		},
+	}
+	m, s, responses := pickerModule(t, st)
+	gc := m.config.ForGuild("guild")
+	for _, alias := range []string{"alpha-old", "alpha-v1"} {
+		require.Equal(t, "First choice", formatValue(st, alias))
+		menu := buildSelect(st, alias).(discordgo.SelectMenu)
+		require.Len(t, menu.Options, 2)
+		require.Equal(t, "alpha", menu.Options[0].Value)
+		require.Equal(t, "First choice", menu.Options[0].Label)
+		require.True(t, menu.Options[0].Default)
+		require.False(t, menu.Options[1].Default)
+	}
+	require.Equal(t, "First choice, Second choice", formatValue(st, "alpha-old,alpha,beta"))
+	require.Equal(t, "Unavailable option", formatValue(st, "unknown-internal-value"))
+	require.NoError(t, gc.SetOverride("choices", "alpha-old,alpha-v1,beta", "editor"))
+	_ = m.renderCategory("guild", config.CategoryMisc, "")
+	raw, found := gc.OverrideValue("choices")
+	require.True(t, found)
+	require.Equal(t, "alpha-old,alpha-v1,beta", raw, "rendering must not migrate stored values")
+	require.Empty(t, calls)
+
+	m.handlePick(s, pickerInteraction([]string{"alpha-old", "beta"}, nil), "choices")
+	raw, found = gc.OverrideValue("choices")
+	require.True(t, found)
+	require.Equal(t, "alpha,beta", raw)
+	require.Equal(t, []string{"guild:alpha,beta"}, calls)
+	m.handlePick(s, pickerInteraction([]string{"alpha", "alpha-v1"}, nil), "choices")
+	raw, _ = gc.OverrideValue("choices")
+	require.Equal(t, "alpha,beta", raw)
+	require.Contains(t, (*responses)[len(*responses)-1], "only once")
+	require.Len(t, calls, 1)
+	m.handlePick(s, pickerInteraction([]string{"unknown"}, nil), "choices")
+	require.Contains(t, (*responses)[len(*responses)-1], "listed options")
+	require.Len(t, calls, 1)
+
+	blockReset = true
+	m.handlePick(s, pickerInteraction(nil, nil), "choices")
+	raw, found = gc.OverrideValue("choices")
+	require.True(t, found)
+	require.Equal(t, "alpha,beta", raw)
+	require.Contains(t, (*responses)[len(*responses)-1], "reset not allowed")
+	blockReset = false
+	m.handlePick(s, pickerInteraction(nil, nil), "choices")
+	_, found = gc.OverrideValue("choices")
+	require.False(t, found)
+	require.Equal(t, []string{"guild:alpha,beta", "guild:beta", "guild:beta"}, calls)
+	require.Equal(t, "Second choice", formatValue(st, effRaw(gc, "choices")))
+}
+
+func TestSingleEnumAliasesKeepOneOptionAndSaveCanonicalValue(t *testing.T) {
+	st := config.Setting{
+		Key: "choice", Category: config.CategoryMisc, Kind: config.KindEnum,
+		EnumOptions: []config.Option{{Value: "canonical", Label: "Friendly choice", Aliases: []string{"legacy", "older"}}},
+	}
+	m, s, _ := pickerModule(t, st)
+	menu := buildSelect(st, "older").(discordgo.SelectMenu)
+	require.Len(t, menu.Options, 1)
+	require.True(t, menu.Options[0].Default)
+	require.Equal(t, "Friendly choice", formatValue(st, "legacy"))
+	m.handlePick(s, pickerInteraction([]string{"legacy"}, nil), "choice")
+	raw, found := m.config.ForGuild("guild").OverrideValue("choice")
+	require.True(t, found)
+	require.Equal(t, "canonical", raw)
+}
+
+func TestEnumListChoiceLimitProducesNotification(t *testing.T) {
+	for _, count := range []int{0, 26} {
+		var options []config.Option
+		for n := range count {
+			options = append(options, config.Option{Value: fmt.Sprint(n), Label: fmt.Sprintf("Choice %d", n)})
+		}
+		m, s, responses := pickerModule(t, config.Setting{Key: "choices", Category: config.CategoryMisc, Kind: config.KindEnumList, EnumOptions: options})
+		m.updateToCategory(s, pickerInteraction(nil, nil), string(config.CategoryMisc))
+		require.Contains(t, readNativeResponse(t, (*responses)[len(*responses)-1]).content, "between 1 and 25 options")
+	}
+}
+
+func TestDurationDisplayDoesNotChangeEditorOrStoredSyntax(t *testing.T) {
+	st := config.Setting{Key: "duration", Category: config.CategoryMisc, Label: "Example duration", Kind: config.KindDuration, Default: "5m0s"}
+	m, s, responses := pickerModule(t, st)
+	gc := m.config.ForGuild("guild")
+	require.NoError(t, gc.SetOverride("duration", "1h30m", "editor"))
+	data := m.renderCategory("guild", config.CategoryMisc, "")
+	body, err := json.Marshal(data)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "1 hour 30 minutes")
+	i := pickerInteraction(nil, nil)
+	m.handleOpenEditModal(s, i, string(config.CategoryMisc))
+	modal := readNativeResponse(t, (*responses)[len(*responses)-1])
+	inputs := nativeModalInputs(t, modal.components)
+	require.Len(t, inputs, 1)
+	require.Equal(t, "1h30m", inputs[0].Value)
+	require.Contains(t, inputs[0].Placeholder, "5m, 2h or 30s")
+	require.Contains(t, inputs[0].Placeholder, "blank restores default")
+
+	i.Type = discordgo.InteractionModalSubmit
+	inputs[0].Value = "2h0m"
+	i.Data = discordgo.ModalSubmitInteractionData{Components: []discordgo.MessageComponent{
+		discordgo.ActionsRow{Components: []discordgo.MessageComponent{inputs[0]}},
+	}}
+	m.handleEditModalSubmit(s, i, string(config.CategoryMisc))
+	raw, found := gc.OverrideValue("duration")
+	require.True(t, found)
+	require.Equal(t, "2h0m", raw)
+	require.Contains(t, (*responses)[len(*responses)-1], "2 hours")
+	inputs[0].Value = "2 days"
+	m.handleEditModalSubmit(s, i, string(config.CategoryMisc))
+	raw, _ = gc.OverrideValue("duration")
+	require.Equal(t, "2h0m", raw)
+	require.Contains(t, (*responses)[len(*responses)-1], "must be a duration")
 }

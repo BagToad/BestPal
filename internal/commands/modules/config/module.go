@@ -73,6 +73,8 @@ func (m *Module) HandleComponent(s *discordgo.Session, i *discordgo.InteractionC
 		m.updateToHome(s, i)
 	case strings.HasPrefix(rest, actCategory+":"):
 		m.updateToCategory(s, i, strings.TrimPrefix(rest, actCategory+":"))
+	case strings.HasPrefix(rest, actTopic+":"):
+		m.handleTopic(s, i, strings.TrimPrefix(rest, actTopic+":"))
 	case strings.HasPrefix(rest, actPick+":"):
 		m.handlePick(s, i, strings.TrimPrefix(rest, actPick+":"))
 	case strings.HasPrefix(rest, actToggle+":"):

@@ -5,6 +5,7 @@ import (
 	"gamerpal/internal/config"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -15,6 +16,7 @@ const (
 	customIDPrefix = "config:"
 	actHome        = "home"
 	actCategory    = "cat"
+	actTopic       = "topic"
 	actPick        = "pick"
 	actToggle      = "toggle"
 	actEdit        = "edit"
@@ -98,11 +100,17 @@ func startsSection(prev *config.Setting, st config.Setting) bool {
 // Discord's limits: maxPanelComponents per message and maxModalFields in the
 // Edit values modal. Most categories fit on one page.
 func (m *Module) categoryPages(cat config.Category) [][]config.Setting {
+	return m.settingPages(cat, m.config.Registry().ByCategory(cat), false)
+}
+
+func (m *Module) settingPages(cat config.Category, settings []config.Setting, topicView bool) [][]config.Setting {
 	reg := m.config.Registry()
-	settings := reg.ByCategory(cat)
 	// Container, header, a possible warning, and the nav row (Edit values,
 	// previous, next, back).
 	overhead := 3 + 1 + 4
+	if topicView {
+		overhead += 2 // topic select and its row
+	}
 	if n := len(reg.ActionsByCategory(cat)); n > 0 {
 		overhead += n + (n+maxButtonsPerRow-1)/maxButtonsPerRow
 	}
@@ -243,9 +251,12 @@ func (m *Module) updateToHome(s *discordgo.Session, i *discordgo.InteractionCrea
 
 // updateToCategory renders a category panel in place.
 func (m *Module) updateToCategory(s *discordgo.Session, i *discordgo.InteractionCreate, ref string) {
-	cat, page := m.resolvePageRef(ref)
-	data := m.renderCategoryPage(i.GuildID, cat, page, "")
-	m.updateMessage(s, i, data)
+	view, err := m.resolvePanelView(ref)
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+	m.updateMessage(s, i, m.renderPanelView(i.GuildID, view, ""))
 }
 
 // renderCategory builds the panel for one category. Each setting renders as a
@@ -260,13 +271,27 @@ func (m *Module) renderCategory(guildID string, cat config.Category, note string
 
 // renderCategoryPage renders one page of a category; see renderCategory.
 func (m *Module) renderCategoryPage(guildID string, cat config.Category, page int, note string) *discordgo.InteractionResponseData {
+	view, err := m.newPanelView(cat, "", page)
+	if err != nil {
+		return &discordgo.InteractionResponseData{Content: err.Error(), Flags: discordgo.MessageFlagsEphemeral}
+	}
+	return m.renderPanelView(guildID, view, note)
+}
+
+func (m *Module) renderPanelView(guildID string, view panelView, note string) *discordgo.InteractionResponseData {
 	reg := m.config.Registry()
-	pages := m.categoryPages(cat)
-	page = min(max(page, 0), len(pages)-1)
-	settings := pages[page]
+	cat, page, pages := view.category, view.page, view.pages
+	settings := view.pages[page]
 	gc := m.config.ForGuild(guildID)
 
 	header := "## ⚙️ " + string(cat)
+	if len(view.topics) > 0 {
+		topic := view.topics[view.topic]
+		header += "\n### " + topic.label()
+		if topic.description != "" {
+			header += "\n" + topic.description
+		}
+	}
 	if len(pages) > 1 {
 		header += fmt.Sprintf("\n-# Page %d of %d", page+1, len(pages))
 	}
@@ -274,6 +299,9 @@ func (m *Module) renderCategoryPage(guildID string, cat config.Category, page in
 		header += "\n" + note
 	}
 	inner := []discordgo.MessageComponent{discordgo.TextDisplay{Content: header}}
+	if len(view.topics) > 0 {
+		inner = append(inner, discordgo.ActionsRow{Components: []discordgo.MessageComponent{view.topicSelect()}})
+	}
 
 	hasModalFields := false
 	for n, st := range settings {
@@ -344,21 +372,21 @@ func (m *Module) renderCategoryPage(guildID string, cat config.Category, page in
 		navBtns = append(navBtns, discordgo.Button{
 			Label:    "Edit values…",
 			Style:    discordgo.PrimaryButton,
-			CustomID: editID(pageRef(cat, page)),
+			CustomID: editID(view.ref(page)),
 		})
 	}
 	if page > 0 {
 		navBtns = append(navBtns, discordgo.Button{
 			Label:    "◀ Previous",
 			Style:    discordgo.SecondaryButton,
-			CustomID: categoryID(pageRef(cat, page-1)),
+			CustomID: categoryID(view.ref(page - 1)),
 		})
 	}
 	if page < len(pages)-1 {
 		navBtns = append(navBtns, discordgo.Button{
 			Label:    "Next ▶",
 			Style:    discordgo.SecondaryButton,
-			CustomID: categoryID(pageRef(cat, page+1)),
+			CustomID: categoryID(view.ref(page + 1)),
 		})
 	}
 	navBtns = append(navBtns, discordgo.Button{
@@ -395,6 +423,11 @@ func (m *Module) handlePick(s *discordgo.Session, i *discordgo.InteractionCreate
 		respondEphemeral(s, i, "❌ Unknown setting. Run /config again.")
 		return
 	}
+	view, err := m.settingView(st)
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
 	gc := m.config.ForGuild(i.GuildID)
 	vals := i.MessageComponentData().Values
 	var note string
@@ -418,7 +451,7 @@ func (m *Module) handlePick(s *discordgo.Session, i *discordgo.InteractionCreate
 			note = "✅ Saved " + st.Label
 		}
 	}
-	m.updateMessage(s, i, m.renderCategoryPage(i.GuildID, st.Category, m.pageOf(st.Category, key), note))
+	m.updateMessage(s, i, m.renderPanelView(i.GuildID, view, note))
 }
 
 // handleToggle flips a boolean setting and saves it.
@@ -427,6 +460,11 @@ func (m *Module) handleToggle(s *discordgo.Session, i *discordgo.InteractionCrea
 	st, ok := reg.Get(key)
 	if !ok {
 		respondEphemeral(s, i, "❌ Unknown setting. Run /config again.")
+		return
+	}
+	view, err := m.settingView(st)
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
 		return
 	}
 	gc := m.config.ForGuild(i.GuildID)
@@ -441,19 +479,21 @@ func (m *Module) handleToggle(s *discordgo.Session, i *discordgo.InteractionCrea
 		m.logSettingError("toggle", key, err)
 		note = "❌ Could not update " + st.Label
 	}
-	m.updateMessage(s, i, m.renderCategoryPage(i.GuildID, st.Category, m.pageOf(st.Category, key), note))
+	m.updateMessage(s, i, m.renderPanelView(i.GuildID, view, note))
 }
 
 // handleOpenEditModal opens a modal holding every modal-entered setting in the
 // category page (int/duration/string), prefilled with current values.
 func (m *Module) handleOpenEditModal(s *discordgo.Session, i *discordgo.InteractionCreate, ref string) {
-	cat, page := m.resolvePageRef(ref)
+	view, err := m.resolvePanelView(ref)
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
 	gc := m.config.ForGuild(i.GuildID)
-	pages := m.categoryPages(cat)
-	page = min(page, len(pages)-1)
 
 	var rows []discordgo.MessageComponent
-	for _, st := range pages[page] {
+	for _, st := range view.pages[view.page] {
 		if hasControl(st) {
 			continue
 		}
@@ -477,8 +517,8 @@ func (m *Module) handleOpenEditModal(s *discordgo.Session, i *discordgo.Interact
 	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseModal,
 		Data: &discordgo.InteractionResponseData{
-			CustomID:   editModalID(pageRef(cat, page)),
-			Title:      truncate("Edit "+string(cat), 45),
+			CustomID:   editModalID(view.ref(view.page)),
+			Title:      truncate("Edit "+string(view.category), 45),
 			Components: rows,
 		},
 	})
@@ -488,52 +528,45 @@ func (m *Module) handleOpenEditModal(s *discordgo.Session, i *discordgo.Interact
 // category. Blank inputs clear the override; invalid inputs are reported and the
 // previous value is kept for that field.
 func (m *Module) handleEditModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate, ref string) {
-	cat, page := m.resolvePageRef(ref)
-	reg := m.config.Registry()
+	view, err := m.resolvePanelView(ref)
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+	if len(view.topics) > 0 && ref != view.ref(view.page) {
+		respondEphemeral(s, i, errStaleView.Error())
+		return
+	}
+	inputs, err := view.modalInputs(i.ModalSubmitData())
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
 	gc := m.config.ForGuild(i.GuildID)
 	userID := interactionUserID(i)
 
 	var saved, errs []string
-	for _, comp := range i.ModalSubmitData().Components {
-		var row *discordgo.ActionsRow
-		switch v := comp.(type) {
-		case discordgo.ActionsRow:
-			row = &v
-		case *discordgo.ActionsRow:
-			row = v
-		default:
+	for _, input := range inputs {
+		st, raw := input.setting, input.raw
+		if raw == "" {
+			if err := validateReset(gc, st); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %s", st.Label, err.Error()))
+			} else if err := gc.ClearOverride(st.Key); err != nil {
+				m.logSettingError("clear", st.Key, err)
+				errs = append(errs, fmt.Sprintf("%s: could not clear", st.Label))
+			}
 			continue
 		}
-		for _, inner := range row.Components {
-			ti, ok := inner.(*discordgo.TextInput)
-			if !ok {
-				continue
-			}
-			st, ok := reg.Get(ti.CustomID)
-			if !ok {
-				continue
-			}
-			raw := strings.TrimSpace(ti.Value)
-			if raw == "" {
-				if err := validateReset(gc, st); err != nil {
-					errs = append(errs, fmt.Sprintf("%s: %s", st.Label, err.Error()))
-				} else if err := gc.ClearOverride(st.Key); err != nil {
-					m.logSettingError("clear", st.Key, err)
-					errs = append(errs, fmt.Sprintf("%s: could not clear", st.Label))
-				}
-				continue
-			}
-			if err := config.ValidateValueForGuild(st, i.GuildID, raw); err != nil {
-				errs = append(errs, fmt.Sprintf("%s: %s", st.Label, err.Error()))
-				continue
-			}
-			if err := gc.SetOverride(st.Key, raw, userID); err != nil {
-				m.logSettingError("set", st.Key, err)
-				errs = append(errs, fmt.Sprintf("%s: could not save", st.Label))
-				continue
-			}
-			saved = append(saved, st.Label)
+		if err := config.ValidateValueForGuild(st, i.GuildID, raw); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %s", st.Label, err.Error()))
+			continue
 		}
+		if err := gc.SetOverride(st.Key, raw, userID); err != nil {
+			m.logSettingError("set", st.Key, err)
+			errs = append(errs, fmt.Sprintf("%s: could not save", st.Label))
+			continue
+		}
+		saved = append(saved, st.Label)
 	}
 
 	note := "✅ Saved"
@@ -548,7 +581,7 @@ func (m *Module) handleEditModalSubmit(s *discordgo.Session, i *discordgo.Intera
 			note = problem
 		}
 	}
-	m.updateMessage(s, i, m.renderCategoryPage(i.GuildID, cat, page, note))
+	m.updateMessage(s, i, m.renderPanelView(i.GuildID, view, note))
 }
 
 func (m *Module) logSettingError(action, key string, err error) {
@@ -650,12 +683,29 @@ func formatValue(st config.Setting, raw string) string {
 		b, _ := strconv.ParseBool(raw)
 		return onOff(b)
 	case config.KindEnum:
-		for _, o := range st.EnumOptions {
-			if o.Value == raw {
-				return o.Label
-			}
+		if opt, ok := config.MatchOption(st.EnumOptions, raw); ok {
+			return opt.Label
 		}
 		return raw
+	case config.KindEnumList:
+		var labels []string
+		seen := make(map[string]bool)
+		for _, value := range splitCSV(raw) {
+			if opt, ok := config.MatchOption(st.EnumOptions, value); ok {
+				if !seen[opt.Value] {
+					labels = append(labels, opt.Label)
+					seen[opt.Value] = true
+				}
+			} else {
+				labels = append(labels, "Unavailable option")
+			}
+		}
+		if len(labels) == 0 {
+			return "_not set_"
+		}
+		return strings.Join(labels, ", ")
+	case config.KindDuration:
+		return formatDuration(raw)
 	default:
 		return "`" + raw + "`"
 	}
@@ -704,17 +754,29 @@ func buildSelect(st config.Setting, raw string) discordgo.MessageComponent {
 			sm.DefaultValues = append(sm.DefaultValues, discordgo.SelectMenuDefaultValue{ID: id, Type: discordgo.SelectMenuDefaultValueChannel})
 		}
 		return sm
-	case config.KindEnum:
+	case config.KindEnum, config.KindEnumList:
+		selected := make(map[string]bool)
+		values := []string{raw}
+		maxValues := 1
+		if st.Kind == config.KindEnumList {
+			values = splitCSV(raw)
+			maxValues = min(len(st.EnumOptions), maxSelectValues)
+		}
+		for _, value := range values {
+			if opt, ok := config.MatchOption(st.EnumOptions, value); ok {
+				selected[opt.Value] = true
+			}
+		}
 		opts := make([]discordgo.SelectMenuOption, 0, len(st.EnumOptions))
 		for _, o := range st.EnumOptions {
-			opts = append(opts, discordgo.SelectMenuOption{Label: o.Label, Value: o.Value, Default: o.Value == raw})
+			opts = append(opts, discordgo.SelectMenuOption{Label: o.Label, Value: o.Value, Default: selected[o.Value]})
 		}
 		return discordgo.SelectMenu{
 			MenuType:    discordgo.StringSelectMenu,
 			CustomID:    pickID(st.Key),
 			Placeholder: "Select an option (deselect to reset)",
 			MinValues:   new(0),
-			MaxValues:   1,
+			MaxValues:   maxValues,
 			Options:     opts,
 		}
 	default: // KindChannel / KindCategory
@@ -738,13 +800,28 @@ func pickedValue(st config.Setting, values []string) string {
 		return ""
 	}
 	if isListKind(st.Kind) {
+		if st.Kind == config.KindEnumList {
+			canonical := make([]string, len(values))
+			for n, value := range values {
+				canonical[n] = value
+				if opt, ok := config.MatchOption(st.EnumOptions, value); ok {
+					canonical[n] = opt.Value
+				}
+			}
+			return strings.Join(canonical, ",")
+		}
 		return strings.Join(values, ",")
+	}
+	if st.Kind == config.KindEnum {
+		if opt, ok := config.MatchOption(st.EnumOptions, values[0]); ok {
+			return opt.Value
+		}
 	}
 	return values[0]
 }
 
 func isListKind(k config.Kind) bool {
-	return k == config.KindRoleList || k == config.KindChannelList
+	return k == config.KindRoleList || k == config.KindChannelList || k == config.KindEnumList
 }
 
 // pickProblem explains why a picked value can't be saved, or returns "".
@@ -817,7 +894,7 @@ func channelTypesFor(st config.Setting) []discordgo.ChannelType {
 
 func isSelectKind(k config.Kind) bool {
 	switch k {
-	case config.KindChannel, config.KindCategory, config.KindRole, config.KindRoleList, config.KindChannelList, config.KindEnum:
+	case config.KindChannel, config.KindCategory, config.KindRole, config.KindRoleList, config.KindChannelList, config.KindEnum, config.KindEnumList:
 		return true
 	default:
 		return false
@@ -829,10 +906,46 @@ func placeholderFor(st config.Setting) string {
 	case config.KindInt:
 		return "whole number (blank to reset)"
 	case config.KindDuration:
-		return "duration like 48h or 30m (blank to reset)"
+		return "5m, 2h or 30s (blank restores default)"
 	default:
 		return "blank to reset"
 	}
+}
+
+func formatDuration(raw string) string {
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return "`" + raw + "`"
+	}
+	if d == 0 {
+		return "0 seconds"
+	}
+	sign := ""
+	n := uint64(d)
+	if d < 0 {
+		sign = "-"
+		n = uint64(-(d + 1)) + 1
+	}
+	var parts []string
+	for _, unit := range []struct {
+		size time.Duration
+		name string
+	}{
+		{time.Hour, "hour"}, {time.Minute, "minute"}, {time.Second, "second"},
+		{time.Millisecond, "millisecond"}, {time.Microsecond, "microsecond"}, {time.Nanosecond, "nanosecond"},
+	} {
+		count := n / uint64(unit.size)
+		if count == 0 {
+			continue
+		}
+		name := unit.name
+		if count != 1 {
+			name += "s"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", count, name))
+		n %= uint64(unit.size)
+	}
+	return sign + strings.Join(parts, " ")
 }
 
 func toggleLabel(label string, on bool) string {
@@ -867,11 +980,12 @@ func splitCSV(s string) []string {
 }
 
 func truncate(s string, n int) string {
-	if len(s) <= n {
+	runes := []rune(s)
+	if len(runes) <= n {
 		return s
 	}
 	if n <= 1 {
-		return s[:n]
+		return string(runes[:n])
 	}
-	return s[:n-1] + "…"
+	return string(runes[:n-1]) + "…"
 }

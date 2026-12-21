@@ -13,6 +13,7 @@ const (
 	KindChannelList Kind = "channel_list"
 	KindBool        Kind = "bool"
 	KindEnum        Kind = "enum"
+	KindEnumList    Kind = "enum_list"
 	KindInt         Kind = "int"
 	KindDuration    Kind = "duration"
 	KindString      Kind = "string"
@@ -37,6 +38,8 @@ const (
 type Option struct {
 	Value string
 	Label string
+	// Aliases are accepted legacy values; edits save Value.
+	Aliases []string
 }
 
 // Setting describes one per-guild configuration value.
@@ -48,6 +51,8 @@ type Setting struct {
 	Kind             string
 	Default          any
 	EnumOptions      []Option
+	Topic            string
+	TopicDescription string
 	Section          string
 	TextChannelOnly  bool
 	VoiceChannelOnly bool

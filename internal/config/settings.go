@@ -126,6 +126,7 @@ const (
 	KindChannelList Kind = "channel_list" // a CSV list of channel IDs
 	KindBool        Kind = "bool"         // a toggle
 	KindEnum        Kind = "enum"         // one of EnumOptions
+	KindEnumList    Kind = "enum_list"    // a CSV list of EnumOptions
 	KindInt         Kind = "int"          // an integer entered via modal
 	KindDuration    Kind = "duration"     // a Go duration (e.g. "48h") via modal
 	KindString      Kind = "string"       // free text via modal
@@ -167,10 +168,11 @@ var categoryOrder = []Category{
 	CategoryMisc,
 }
 
-// Option is a single choice for a KindEnum setting.
+// Option is a single choice for a KindEnum or KindEnumList setting.
 type Option struct {
-	Value string
-	Label string
+	Value   string
+	Label   string
+	Aliases []string // accepted legacy values; edits save Value
 }
 
 // Setting is a UI-agnostic descriptor for one per-guild config value. Modules
@@ -184,7 +186,10 @@ type Setting struct {
 	Description string
 	Kind        Kind
 	Default     any
-	EnumOptions []Option // populated for KindEnum
+	EnumOptions []Option // populated for KindEnum and KindEnumList
+	// Topic opts a category into direct topic navigation.
+	Topic            string
+	TopicDescription string
 	// Section is an optional subheading that groups settings within a
 	// category's panel.
 	Section string

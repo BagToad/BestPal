@@ -365,6 +365,13 @@ func TestFormatValue(t *testing.T) {
 		{"bool off", config.Setting{Kind: config.KindBool}, "false", "❌ Off"},
 		{"enum label", config.Setting{Kind: config.KindEnum, EnumOptions: []config.Option{{Value: "a", Label: "Apple"}}}, "a", "Apple"},
 		{"int code", config.Setting{Kind: config.KindInt}, "48", "`48`"},
+		{"duration minutes", config.Setting{Kind: config.KindDuration}, "5m0s", "5 minutes"},
+		{"duration mixed", config.Setting{Kind: config.KindDuration}, "1h30m", "1 hour 30 minutes"},
+		{"duration seconds", config.Setting{Kind: config.KindDuration}, "1s", "1 second"},
+		{"duration zero", config.Setting{Kind: config.KindDuration}, "0s", "0 seconds"},
+		{"duration negative", config.Setting{Kind: config.KindDuration}, "-90m", "-1 hour 30 minutes"},
+		{"duration subsecond", config.Setting{Kind: config.KindDuration}, "1500ms", "1 second 500 milliseconds"},
+		{"duration invalid", config.Setting{Kind: config.KindDuration}, "2d", "`2d`"},
 		{"empty", config.Setting{Kind: config.KindChannel}, "", "_not set_"},
 	}
 	for _, tc := range cases {

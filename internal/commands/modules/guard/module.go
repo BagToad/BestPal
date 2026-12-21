@@ -2,6 +2,7 @@ package guard
 
 import (
 	"errors"
+	"slices"
 
 	"gamerpal/guard"
 	"gamerpal/internal/commands/types"
@@ -100,6 +101,8 @@ func (m *Module) ConfigSettings() []config.Setting {
 			Description:      st.Description,
 			Kind:             config.Kind(st.Kind),
 			Default:          st.Default,
+			Topic:            st.Topic,
+			TopicDescription: st.TopicDescription,
 			Section:          st.Section,
 			TextChannelOnly:  st.TextChannelOnly,
 			VoiceChannelOnly: st.VoiceChannelOnly,
@@ -109,7 +112,7 @@ func (m *Module) ConfigSettings() []config.Setting {
 		if st.EnumOptions != nil {
 			out[n].EnumOptions = make([]config.Option, len(st.EnumOptions))
 			for i, opt := range st.EnumOptions {
-				out[n].EnumOptions[i] = config.Option{Value: opt.Value, Label: opt.Label}
+				out[n].EnumOptions[i] = config.Option{Value: opt.Value, Label: opt.Label, Aliases: slices.Clone(opt.Aliases)}
 			}
 		}
 	}

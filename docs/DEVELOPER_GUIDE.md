@@ -50,6 +50,19 @@ Providers with separate environment configuration should publish their fallback
 in `Default`. Settings without the contextual validator keep their existing
 reset behavior.
 
+`Setting.Topic` opts a category into a native topic chooser. Topics follow
+descriptor order, with up to 25 topics per category. Each topic paginates
+independently; `TopicDescription` adds help and `Section` remains a subheading.
+Untopiced fields in a mixed category appear under General. Categories without
+topics keep their existing layout.
+
+`KindEnumList` renders a multi-choice select with 1 to 25 `EnumOptions`. Values
+are stored as CSV, while the panel displays option labels. `Option.Aliases`
+recognizes older values without rewriting stored data; edits save `Value`.
+Repeated choices, including aliases for the same value, are rejected.
+Durations display in plain language while the editor and store keep Go
+duration syntax such as `5m`, `2h`, or `30s`.
+
 ## Common Tasks
 
 ### Adding a Simple Command

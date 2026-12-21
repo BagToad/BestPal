@@ -28,6 +28,8 @@ func (e *configEngine) BindConfig(get func(string, string) (string, bool)) {
 
 func TestConfigDescriptorConversion(t *testing.T) {
 	cause := errors.New("invalid value")
+	contextCause := errors.New("invalid for guild")
+	var seenGuild, seenValue string
 	engine := &configEngine{settings: []guard.Setting{
 		{
 			Key: "example", Category: guard.CategoryMisc, Label: "Example", Description: "A setting",
@@ -40,6 +42,10 @@ func TestConfigDescriptorConversion(t *testing.T) {
 					return cause
 				}
 				return nil
+			},
+			ValidateForGuild: func(guildID, value string) error {
+				seenGuild, seenValue = guildID, value
+				return contextCause
 			},
 		},
 		{Key: "empty", Category: "Custom category", Kind: "custom_kind", EnumOptions: []guard.Option{}},
@@ -60,10 +66,14 @@ func TestConfigDescriptorConversion(t *testing.T) {
 	require.True(t, settings[0].VoiceChannelOnly)
 	require.ErrorIs(t, settings[0].Validate("invalid"), cause)
 	require.NoError(t, settings[0].Validate("first"))
+	require.ErrorIs(t, config.ValidateValueForGuild(settings[0], "guild-b", "second"), contextCause)
+	require.Equal(t, "guild-b", seenGuild)
+	require.Equal(t, "second", seenValue)
 	require.Equal(t, config.Category("Custom category"), settings[1].Category)
 	require.Equal(t, config.Kind("custom_kind"), settings[1].Kind)
 	require.NotNil(t, settings[1].EnumOptions)
 	require.Nil(t, settings[2].EnumOptions)
+	require.Nil(t, settings[2].ValidateForGuild)
 	require.Nil(t, New(nil).ConfigSettings())
 	require.Nil(t, New(&types.Dependencies{Guard: &configEngine{}}).ConfigSettings())
 }

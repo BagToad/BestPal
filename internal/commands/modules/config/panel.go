@@ -399,7 +399,9 @@ func (m *Module) handlePick(s *discordgo.Session, i *discordgo.InteractionCreate
 	vals := i.MessageComponentData().Values
 	var note string
 	if len(vals) == 0 {
-		if err := gc.ClearOverride(key); err != nil {
+		if err := validateReset(gc, st); err != nil {
+			note = "❌ " + st.Label + ": " + err.Error()
+		} else if err := gc.ClearOverride(key); err != nil {
 			m.logSettingError("clear", key, err)
 			note = "❌ Could not clear " + st.Label
 		} else {
@@ -407,7 +409,7 @@ func (m *Module) handlePick(s *discordgo.Session, i *discordgo.InteractionCreate
 		}
 	} else {
 		raw := pickedValue(st, vals)
-		if problem := pickProblem(st, i.MessageComponentData()); problem != "" {
+		if problem := pickProblem(st, i.GuildID, i.MessageComponentData()); problem != "" {
 			note = "❌ " + problem
 		} else if err := gc.SetOverride(key, raw, interactionUserID(i)); err != nil {
 			m.logSettingError("set", key, err)
@@ -433,7 +435,7 @@ func (m *Module) handleToggle(s *discordgo.Session, i *discordgo.InteractionCrea
 	note := "✅ " + st.Label + " " + onOff(next)
 	if st.Kind != config.KindBool {
 		note = "❌ " + st.Label + " is not a toggle."
-	} else if err := config.ValidateValue(st, raw); err != nil {
+	} else if err := config.ValidateValueForGuild(st, i.GuildID, raw); err != nil {
 		note = "❌ " + st.Label + ": " + err.Error()
 	} else if err := gc.SetOverride(key, raw, interactionUserID(i)); err != nil {
 		m.logSettingError("toggle", key, err)
@@ -513,12 +515,15 @@ func (m *Module) handleEditModalSubmit(s *discordgo.Session, i *discordgo.Intera
 			}
 			raw := strings.TrimSpace(ti.Value)
 			if raw == "" {
-				if err := gc.ClearOverride(st.Key); err != nil {
+				if err := validateReset(gc, st); err != nil {
+					errs = append(errs, fmt.Sprintf("%s: %s", st.Label, err.Error()))
+				} else if err := gc.ClearOverride(st.Key); err != nil {
 					m.logSettingError("clear", st.Key, err)
+					errs = append(errs, fmt.Sprintf("%s: could not clear", st.Label))
 				}
 				continue
 			}
-			if err := config.ValidateValue(st, raw); err != nil {
+			if err := config.ValidateValueForGuild(st, i.GuildID, raw); err != nil {
 				errs = append(errs, fmt.Sprintf("%s: %s", st.Label, err.Error()))
 				continue
 			}
@@ -536,7 +541,12 @@ func (m *Module) handleEditModalSubmit(s *discordgo.Session, i *discordgo.Intera
 		note = "✅ Saved: " + strings.Join(saved, ", ")
 	}
 	if len(errs) > 0 {
-		note += "\n⚠️ " + strings.Join(errs, "; ")
+		problem := "⚠️ " + strings.Join(errs, "; ")
+		if len(saved) > 0 {
+			note += "\n" + problem
+		} else {
+			note = problem
+		}
 	}
 	m.updateMessage(s, i, m.renderCategoryPage(i.GuildID, cat, page, note))
 }
@@ -571,11 +581,22 @@ func effectiveRaw(gc *config.GuildConfig, st config.Setting) (string, bool) {
 	if ov, ok := gc.OverrideValue(st.Key); ok {
 		return ov, true
 	}
+	return fallbackRaw(gc, st), false
+}
+
+func fallbackRaw(gc *config.GuildConfig, st config.Setting) string {
 	v := gc.EnvString(st.Key)
 	if v == "" && st.Default != nil {
 		v = fmt.Sprint(st.Default)
 	}
-	return v, false
+	return v
+}
+
+func validateReset(gc *config.GuildConfig, st config.Setting) error {
+	if st.ValidateForGuild == nil {
+		return nil
+	}
+	return config.ValidateValueForGuild(st, gc.GuildID(), fallbackRaw(gc, st))
 }
 
 // effRaw is effectiveRaw by key, ignoring the override flag.
@@ -727,7 +748,7 @@ func isListKind(k config.Kind) bool {
 }
 
 // pickProblem explains why a picked value can't be saved, or returns "".
-func pickProblem(st config.Setting, data discordgo.MessageComponentInteractionData) string {
+func pickProblem(st config.Setting, guildID string, data discordgo.MessageComponentInteractionData) string {
 	if len(data.Values) == 0 {
 		return ""
 	}
@@ -757,7 +778,7 @@ func pickProblem(st config.Setting, data discordgo.MessageComponentInteractionDa
 			}
 		}
 	}
-	if err := config.ValidateValue(st, pickedValue(st, data.Values)); err != nil {
+	if err := config.ValidateValueForGuild(st, guildID, pickedValue(st, data.Values)); err != nil {
 		return st.Label + ": " + err.Error()
 	}
 	return ""

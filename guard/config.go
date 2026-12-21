@@ -51,7 +51,11 @@ type Setting struct {
 	Section          string
 	TextChannelOnly  bool
 	VoiceChannelOnly bool
-	Validate         func(string) error
+	// Validate checks input without depending on a guild.
+	Validate func(string) error
+	// ValidateForGuild checks the proposed value for the editing guild after
+	// input validation. Resets pass the resolved env/default value.
+	ValidateForGuild func(guildID, value string) error
 }
 
 // ConfigProvider is optional. It registers settings with the bot's config panel.

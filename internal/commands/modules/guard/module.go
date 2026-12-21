@@ -104,6 +104,7 @@ func (m *Module) ConfigSettings() []config.Setting {
 			TextChannelOnly:  st.TextChannelOnly,
 			VoiceChannelOnly: st.VoiceChannelOnly,
 			Validate:         st.Validate,
+			ValidateForGuild: st.ValidateForGuild,
 		}
 		if st.EnumOptions != nil {
 			out[n].EnumOptions = make([]config.Option, len(st.EnumOptions))

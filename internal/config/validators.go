@@ -124,3 +124,15 @@ func ValidateValue(s Setting, raw string) error {
 		return nil
 	}
 }
+
+// ValidateValueForGuild preserves input validation and then applies any
+// additional validation that depends on the editing guild.
+func ValidateValueForGuild(s Setting, guildID, raw string) error {
+	if err := ValidateValue(s, raw); err != nil {
+		return err
+	}
+	if s.ValidateForGuild != nil {
+		return s.ValidateForGuild(guildID, raw)
+	}
+	return nil
+}

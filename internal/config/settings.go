@@ -193,6 +193,9 @@ type Setting struct {
 	// VoiceChannelOnly limits channel selectors to voice channels.
 	VoiceChannelOnly bool
 	Validate         func(string) error // optional; nil means validate by Kind
+	// ValidateForGuild runs after input validation with the editing guild.
+	// A reset validates the resolved env/default value before clearing.
+	ValidateForGuild func(guildID, value string) error
 }
 
 // ConfigProvider is implemented by any component that owns config settings

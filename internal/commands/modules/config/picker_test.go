@@ -10,13 +10,19 @@ import (
 	"strings"
 	"testing"
 
+	"gamerpal/guard"
+	guardmodule "gamerpal/internal/commands/modules/guard"
+	"gamerpal/internal/commands/types"
 	"gamerpal/internal/config"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/stretchr/testify/require"
 )
 
-type pickerStore struct{ values map[string]map[string]string }
+type pickerStore struct {
+	values   map[string]map[string]string
+	clearErr error
+}
 
 func (s *pickerStore) AllGuildConfig(guild string) (map[string]string, error) {
 	out := make(map[string]string)
@@ -35,6 +41,9 @@ func (s *pickerStore) SetGuildConfigValue(guild, key, value, _ string) error {
 }
 
 func (s *pickerStore) DeleteGuildConfigValue(guild, key string) error {
+	if s.clearErr != nil {
+		return s.clearErr
+	}
 	delete(s.values[guild], key)
 	return nil
 }
@@ -45,7 +54,11 @@ func (f pickerTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 
 func pickerModule(t *testing.T, settings ...config.Setting) (*Module, *discordgo.Session, *[]string) {
 	t.Helper()
-	cfg := config.NewMockConfig(nil)
+	return pickerModuleWithConfig(t, config.NewMockConfig(nil), settings...)
+}
+
+func pickerModuleWithConfig(t *testing.T, cfg *config.Config, settings ...config.Setting) (*Module, *discordgo.Session, *[]string) {
+	t.Helper()
 	cfg.SetGuildStore(&pickerStore{values: make(map[string]map[string]string)})
 	cfg.ApplyRegistry(config.NewRegistry(settings))
 	session, err := discordgo.New("Bot test")
@@ -122,17 +135,17 @@ func TestPickerValidationChecksAllVoiceChannelsAndEnums(t *testing.T) {
 		"t1": {Type: discordgo.ChannelTypeGuildText},
 		"s1": {Type: discordgo.ChannelTypeGuildStageVoice},
 	}
-	require.Empty(t, pickProblem(voice, pickerInteraction([]string{"v1", "v2"}, resolved).MessageComponentData()))
-	require.Contains(t, pickProblem(voice, pickerInteraction([]string{"v1", "t1"}, resolved).MessageComponentData()), "only voice channels")
-	require.Contains(t, pickProblem(voice, pickerInteraction([]string{"s1"}, resolved).MessageComponentData()), "only voice channels")
-	require.Contains(t, pickProblem(voice, pickerInteraction([]string{"v1", "missing"}, resolved).MessageComponentData()), "only voice channels")
-	require.Empty(t, pickProblem(voice, pickerInteraction(nil, nil).MessageComponentData()))
+	require.Empty(t, pickProblem(voice, "guild", pickerInteraction([]string{"v1", "v2"}, resolved).MessageComponentData()))
+	require.Contains(t, pickProblem(voice, "guild", pickerInteraction([]string{"v1", "t1"}, resolved).MessageComponentData()), "only voice channels")
+	require.Contains(t, pickProblem(voice, "guild", pickerInteraction([]string{"s1"}, resolved).MessageComponentData()), "only voice channels")
+	require.Contains(t, pickProblem(voice, "guild", pickerInteraction([]string{"v1", "missing"}, resolved).MessageComponentData()), "only voice channels")
+	require.Empty(t, pickProblem(voice, "guild", pickerInteraction(nil, nil).MessageComponentData()))
 
 	text := config.Setting{Label: "Text channels", Kind: config.KindChannelList, TextChannelOnly: true}
-	require.Contains(t, pickProblem(text, pickerInteraction([]string{"t1", "v1"}, resolved).MessageComponentData()), "regular text channel")
-	require.Empty(t, pickProblem(config.Setting{Kind: config.KindChannelList}, pickerInteraction([]string{"missing"}, nil).MessageComponentData()))
-	require.Empty(t, pickProblem(config.Setting{Kind: config.KindRoleList}, pickerInteraction([]string{"r1", "r2"}, nil).MessageComponentData()))
-	require.Contains(t, pickProblem(config.Setting{Kind: config.KindRole}, pickerInteraction([]string{"r1", "r2"}, nil).MessageComponentData()), "only one")
+	require.Contains(t, pickProblem(text, "guild", pickerInteraction([]string{"t1", "v1"}, resolved).MessageComponentData()), "regular text channel")
+	require.Empty(t, pickProblem(config.Setting{Kind: config.KindChannelList}, "guild", pickerInteraction([]string{"missing"}, nil).MessageComponentData()))
+	require.Empty(t, pickProblem(config.Setting{Kind: config.KindRoleList}, "guild", pickerInteraction([]string{"r1", "r2"}, nil).MessageComponentData()))
+	require.Contains(t, pickProblem(config.Setting{Kind: config.KindRole}, "guild", pickerInteraction([]string{"r1", "r2"}, nil).MessageComponentData()), "only one")
 
 	var seen string
 	enum := config.Setting{
@@ -143,17 +156,17 @@ func TestPickerValidationChecksAllVoiceChannelsAndEnums(t *testing.T) {
 			return errors.New("custom rejection")
 		},
 	}
-	require.Contains(t, pickProblem(enum, pickerInteraction([]string{"a"}, nil).MessageComponentData()), "custom rejection")
+	require.Contains(t, pickProblem(enum, "guild", pickerInteraction([]string{"a"}, nil).MessageComponentData()), "custom rejection")
 	require.Equal(t, "a", seen)
 	seen = ""
-	require.Contains(t, pickProblem(enum, pickerInteraction([]string{"invalid"}, nil).MessageComponentData()), "listed options")
+	require.Contains(t, pickProblem(enum, "guild", pickerInteraction([]string{"invalid"}, nil).MessageComponentData()), "listed options")
 	require.Empty(t, seen, "invalid enum does not reach the custom validator")
 
 	ids := make([]string, 26)
 	for n := range ids {
 		ids[n] = fmt.Sprint(n)
 	}
-	require.Contains(t, pickProblem(config.Setting{Kind: config.KindRoleList}, pickerInteraction(ids, nil).MessageComponentData()), "at most 25")
+	require.Contains(t, pickProblem(config.Setting{Kind: config.KindRoleList}, "guild", pickerInteraction(ids, nil).MessageComponentData()), "at most 25")
 }
 
 func TestPickerSavesRoleAndVoiceListsAndValidatesBeforeSaving(t *testing.T) {
@@ -265,4 +278,182 @@ func TestProviderSettingErrorsDoNotExposeKeys(t *testing.T) {
 	require.NotContains(t, output.String(), "provider_key")
 	require.NotContains(t, output.String(), "provider-specific detail")
 	require.Contains(t, output.String(), "clear public_key: public detail")
+}
+
+type contextualConfigEngine struct {
+	guard.Noop
+	guildID     string
+	setting     guard.Setting
+	get         func(string, string) (string, bool)
+	inputs      []string
+	guildInputs [][2]string
+}
+
+func (e *contextualConfigEngine) BindConfig(get func(string, string) (string, bool)) {
+	e.get = get
+}
+
+func (e *contextualConfigEngine) ConfigSettings() []guard.Setting {
+	st := e.setting
+	st.Key, st.Label, st.Category = "example", "Example", guard.CategoryMisc
+	inputValidator := st.Validate
+	st.Validate = func(raw string) error {
+		e.inputs = append(e.inputs, raw)
+		if inputValidator != nil {
+			return inputValidator(raw)
+		}
+		return nil
+	}
+	st.ValidateForGuild = func(guildID, raw string) error {
+		e.guildInputs = append(e.guildInputs, [2]string{guildID, raw})
+		if guildID == "" {
+			guildID = e.guildID
+		}
+		allowed, ok := e.get(guildID, "related_value")
+		if !ok || raw != allowed {
+			return errors.New("incompatible value")
+		}
+		return nil
+	}
+	return []guard.Setting{st}
+}
+
+func bindContextualSettings(m *Module, engine *contextualConfigEngine) {
+	mod := guardmodule.New(&types.Dependencies{Config: m.config, Guard: engine})
+	mod.Register(nil, nil)
+	m.config.ApplyRegistry(config.NewRegistry(mod.ConfigSettings()).WithOwners(map[string]string{"example": "guard"}))
+}
+
+func changeExampleSetting(m *Module, s *discordgo.Session, guildID, kind, value string) {
+	i := pickerInteraction(nil, nil)
+	i.GuildID = guildID
+	switch kind {
+	case guard.KindEnum:
+		if value != "" {
+			i.Data = discordgo.MessageComponentInteractionData{Values: []string{value}}
+		}
+		m.handlePick(s, i, "example")
+	case guard.KindBool:
+		m.handleToggle(s, i, "example")
+	default:
+		i.Type = discordgo.InteractionModalSubmit
+		i.Data = discordgo.ModalSubmitInteractionData{Components: []discordgo.MessageComponent{
+			discordgo.ActionsRow{Components: []discordgo.MessageComponent{&discordgo.TextInput{CustomID: "example", Value: value}}},
+		}}
+		m.handleEditModalSubmit(s, i, string(config.CategoryMisc))
+	}
+}
+
+func TestProviderValidationUsesEditingGuildForEveryWritePath(t *testing.T) {
+	cases := []struct {
+		name     string
+		setting  guard.Setting
+		initial  string
+		proposed string
+	}{
+		{"select", guard.Setting{Kind: guard.KindEnum, EnumOptions: []guard.Option{{Value: "a"}, {Value: "b"}}}, "b", "a"},
+		{"toggle", guard.Setting{Kind: guard.KindBool, Default: false, Validate: config.ValidateBool}, "false", "true"},
+		{"modal", guard.Setting{Kind: guard.KindInt, Default: 1, Validate: config.ValidateNonNegativeInt}, "1", "2"},
+	}
+	for _, operatingGuild := range []string{"operating-guild", ""} {
+		for _, tc := range cases {
+			t.Run(operatingGuild+"/"+tc.name, func(t *testing.T) {
+				cfg := config.NewMockConfig(map[string]any{"gamerpals_server_id": operatingGuild})
+				m, s, responses := pickerModuleWithConfig(t, cfg)
+				engine := &contextualConfigEngine{guildID: operatingGuild, setting: tc.setting}
+				bindContextualSettings(m, engine)
+				for _, guildID := range []string{"guild-a", "guild-b"} {
+					require.NoError(t, cfg.ForGuild(guildID).SetOverride("example", tc.initial, "editor"))
+					allowed := tc.proposed
+					if guildID == "guild-b" {
+						allowed = tc.initial
+					}
+					require.NoError(t, cfg.ForGuild(guildID).SetOverride("related_value", allowed, "editor"))
+					changeExampleSetting(m, s, guildID, tc.setting.Kind, tc.proposed)
+					raw, found := cfg.ForGuild(guildID).OverrideValue("example")
+					require.True(t, found)
+					require.Equal(t, allowed, raw)
+				}
+				require.Equal(t, []string{tc.proposed, tc.proposed}, engine.inputs)
+				require.Equal(t, [][2]string{{"guild-a", tc.proposed}, {"guild-b", tc.proposed}}, engine.guildInputs)
+				require.Contains(t, (*responses)[len(*responses)-1], "incompatible value")
+				require.NotContains(t, (*responses)[len(*responses)-1], "Saved")
+				_, found := cfg.ForGuild(operatingGuild).OverrideValue("example")
+				require.False(t, found)
+			})
+		}
+	}
+}
+
+func TestContextualResetsValidateResolvedFallbackBeforeClearing(t *testing.T) {
+	for _, kind := range []string{guard.KindEnum, guard.KindInt} {
+		for _, envValue := range []string{"", "2"} {
+			t.Run(kind+"/env="+envValue, func(t *testing.T) {
+				m, s, responses := pickerModuleWithConfig(t, config.NewMockConfig(map[string]any{"example": envValue}))
+				engine := &contextualConfigEngine{setting: guard.Setting{
+					Kind: kind, Default: "1", EnumOptions: []guard.Option{{Value: "1"}, {Value: "2"}, {Value: "3"}},
+					Validate: config.ValidateNonNegativeInt,
+				}}
+				bindContextualSettings(m, engine)
+				fallback := envValue
+				if fallback == "" {
+					fallback = "1"
+				}
+				for _, guildID := range []string{"guild-a", "guild-b"} {
+					gc := m.config.ForGuild(guildID)
+					require.NoError(t, gc.SetOverride("example", "3", "editor"))
+					allowed := fallback
+					if guildID == "guild-b" {
+						allowed = "3"
+					}
+					require.NoError(t, gc.SetOverride("related_value", allowed, "editor"))
+					changeExampleSetting(m, s, guildID, kind, "")
+					raw, found := gc.OverrideValue("example")
+					if guildID == "guild-a" {
+						require.False(t, found)
+						require.Empty(t, raw)
+					} else {
+						require.True(t, found)
+						require.Equal(t, "3", raw)
+					}
+				}
+				require.Equal(t, []string{fallback, fallback}, engine.inputs)
+				require.Equal(t, [][2]string{{"guild-a", fallback}, {"guild-b", fallback}}, engine.guildInputs)
+				require.Contains(t, (*responses)[len(*responses)-1], "incompatible value")
+				require.NotContains(t, (*responses)[len(*responses)-1], "Cleared")
+				require.NotContains(t, (*responses)[len(*responses)-1], "Saved")
+			})
+		}
+	}
+}
+
+func TestLegacyResetSkipsValidationAndReportsClearFailures(t *testing.T) {
+	for _, failClear := range []bool{false, true} {
+		t.Run(strconv.FormatBool(failClear), func(t *testing.T) {
+			m, s, responses := pickerModule(t, config.Setting{
+				Key: "example", Category: config.CategoryMisc, Label: "Example", Kind: config.KindInt,
+				Validate: func(string) error {
+					t.Fatal("legacy resets must not start running input validation")
+					return nil
+				},
+			})
+			if failClear {
+				m.config.SetGuildStore(&pickerStore{
+					values: map[string]map[string]string{}, clearErr: errors.New("store unavailable"),
+				})
+			}
+			gc := m.config.ForGuild("guild")
+			require.NoError(t, gc.SetOverride("example", "1", "editor"))
+			changeExampleSetting(m, s, "guild", guard.KindInt, "")
+			raw, found := gc.OverrideValue("example")
+			if failClear {
+				require.True(t, found)
+				require.Equal(t, "1", raw)
+				require.Contains(t, (*responses)[len(*responses)-1], "could not clear")
+				require.NotContains(t, (*responses)[len(*responses)-1], "Saved")
+			} else {
+				require.False(t, found)
+			}
+		})
+	}
 }

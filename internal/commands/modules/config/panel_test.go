@@ -437,10 +437,10 @@ func TestTextChannelOnlySetting(t *testing.T) {
 		return discordgo.MessageComponentInteractionData{Values: []string{"c1"},
 			Resolved: discordgo.ComponentInteractionDataResolved{Channels: map[string]*discordgo.Channel{"c1": {ID: "c1", Type: typ}}}}
 	}
-	assert.Empty(t, pickProblem(st, pick(discordgo.ChannelTypeGuildText)))
-	assert.Contains(t, pickProblem(st, pick(discordgo.ChannelTypeGuildForum)), "regular text channel")
-	assert.Contains(t, pickProblem(st, discordgo.MessageComponentInteractionData{Values: []string{"c1"}}), "regular text channel")
-	assert.Empty(t, pickProblem(config.Setting{Kind: config.KindChannel}, pick(discordgo.ChannelTypeGuildForum)))
+	assert.Empty(t, pickProblem(st, "guild1", pick(discordgo.ChannelTypeGuildText)))
+	assert.Contains(t, pickProblem(st, "guild1", pick(discordgo.ChannelTypeGuildForum)), "regular text channel")
+	assert.Contains(t, pickProblem(st, "guild1", discordgo.MessageComponentInteractionData{Values: []string{"c1"}}), "regular text channel")
+	assert.Empty(t, pickProblem(config.Setting{Kind: config.KindChannel}, "guild1", pick(discordgo.ChannelTypeGuildForum)))
 }
 
 func TestOldSquadCategoryButtonsOpenTheirSection(t *testing.T) {

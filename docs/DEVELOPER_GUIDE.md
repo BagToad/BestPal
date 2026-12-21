@@ -43,6 +43,13 @@ own environment or default values. Existing module settings take precedence
 when keys overlap. Settings support role and channel lists; channel lists can
 restrict selections to voice channels.
 
+`Setting.Validate` checks input only. `Setting.ValidateForGuild` runs afterward
+with the editing guild and proposed value. It also checks resets before an
+override is removed, using the environment value or descriptor `Default`.
+Providers with separate environment configuration should publish their fallback
+in `Default`. Settings without the contextual validator keep their existing
+reset behavior.
+
 ## Common Tasks
 
 ### Adding a Simple Command

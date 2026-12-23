@@ -1,8 +1,8 @@
 name: Deploy to Production
 
 # Triggered on pushes to main that touch code, container, or workflow files.
-# Builds the container image, pushes it to ghcr.io/<owner>/bestpal:prod,
-# and rolls out the production Container App.
+# Runs the configured external release job, or builds and deploys the public
+# container when no release job is configured.
 
 on:
   push:
@@ -21,6 +21,7 @@ on:
       - ".dockerignore"
       - ".github/workflows/deploy*.yml"
       - ".github/actions/deploy-aca/**"
+      - ".github/scripts/**"
   workflow_dispatch: {}
 
 permissions: {}
@@ -34,6 +35,7 @@ jobs:
     name: Build, push, and deploy
     runs-on: ubuntu-latest
     environment: production
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -45,6 +47,7 @@ jobs:
           persist-credentials: false
 
       - name: Deploy to Azure Container Apps
+        if: vars.ACA_RELEASE_JOB == ''
         uses: ./.github/actions/deploy-aca
         with:
           image-tag: prod
@@ -54,3 +57,18 @@ jobs:
           aca-resource-group: ${{ vars.ACA_RESOURCE_GROUP }}
           aca-app-name: ${{ vars.ACA_APP_NAME }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Azure for release job
+        if: vars.ACA_RELEASE_JOB != ''
+        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run external release job
+        if: vars.ACA_RELEASE_JOB != ''
+        env:
+          ACA_RELEASE_JOB: ${{ vars.ACA_RELEASE_JOB }}
+          ACA_RESOURCE_GROUP: ${{ vars.ACA_RESOURCE_GROUP }}
+        run: python3 .github/scripts/release_job.py

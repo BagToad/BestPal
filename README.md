@@ -115,7 +115,26 @@ UI interactions (modals/components) for complex modules (e.g. LFG) are forwarded
 
 ## Deployment
 
-Add `deploy-dev` label to a PR → CI deploys branch to dev bot automatically (no manual config). Production deploy uses same pipeline without the label.
+Add `deploy-dev` label to a PR → CI deploys branch to dev bot automatically (no manual config).
+Production releases run automatically for source changes on `main`, after the
+`production` environment's approval gate.
+
+By default, production builds and deploys the public container. Set the
+`production` environment variable `ACA_RELEASE_JOB` to use an existing Azure
+Container Apps job in `ACA_RESOURCE_GROUP` instead. This path does not build or
+deploy the public image first. The same Azure OIDC identity needs permission to
+read the job template, start executions, and read execution status.
+
+The job must have a container named `release` that accepts the exact workflow
+commit as `PUBLIC_SHA` and performs the complete release, including readiness
+checks. The helper copies the full execution template and overrides only that
+variable for the execution. It starts once and waits up to 40 minutes for that
+exact execution to succeed; the workflow allows 60 minutes. Configure a bounded
+job timeout, such as 30 minutes. Failures do not fall back to the public image.
+Only generic status is printed. Inspect Azure execution history and logs for
+details, especially before retrying an unconfirmed start. No job templates or
+execution logs are uploaded as workflow artifacts.
+
 If config changes required, coordinate via Discord before merging.
 
 ## Contributing

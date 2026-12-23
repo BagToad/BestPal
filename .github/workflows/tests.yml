@@ -39,3 +39,6 @@ jobs:
 
       - name: go test
         run: go test ./... -count=1
+
+      - name: Release job helper tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'

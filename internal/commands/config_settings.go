@@ -10,19 +10,24 @@ import (
 // declared by every module that implements config.ConfigProvider, plus a
 // built-in core provider for shared server channels.
 //
-// Mirrors CollectAgentTools: modules are visited in alphabetical order for
-// stable ordering, and duplicate keys are skipped with a warning so two
-// providers cannot silently fight over the same key.
+// Public modules are visited alphabetically for stable ordering, then the
+// optional guard provider runs last. Duplicate keys are skipped with a warning
+// so providers cannot silently replace existing settings.
 func (h *ModuleHandler) CollectConfigSettings() *config.Registry {
 	// Core provider first so shared server channels lead their categories,
-	// then modules alphabetically.
+	// then public modules alphabetically, then the optional provider.
 	providers := []namedProvider{{name: "core", provider: coreConfigProvider{}}}
 
 	names := make([]string, 0, len(h.modules))
 	for name := range h.modules {
-		names = append(names, name)
+		if name != "guard" {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
+	if _, exists := h.modules["guard"]; exists {
+		names = append(names, "guard")
+	}
 	for _, name := range names {
 		if cp, ok := h.modules[name].(config.ConfigProvider); ok {
 			providers = append(providers, namedProvider{name: name, provider: cp})
@@ -34,10 +39,14 @@ func (h *ModuleHandler) CollectConfigSettings() *config.Registry {
 	for _, np := range providers {
 		for _, s := range np.provider.ConfigSettings() {
 			if prev, exists := seen[s.Key]; exists {
-				h.config.Logger.Warnf(
-					"config settings: provider %q declares duplicate key %q (already provided by %q); skipping",
-					np.name, s.Key, prev,
-				)
+				if np.name == "guard" || prev == "guard" {
+					h.config.Logger.Warn("config settings: duplicate key involving guard provider; skipping")
+				} else {
+					h.config.Logger.Warnf(
+						"config settings: provider %q declares duplicate key %q (already provided by %q); skipping",
+						np.name, s.Key, prev,
+					)
+				}
 				continue
 			}
 			seen[s.Key] = np.name
@@ -50,7 +59,7 @@ func (h *ModuleHandler) CollectConfigSettings() *config.Registry {
 			actions = append(actions, ap.ConfigActions()...)
 		}
 	}
-	return config.NewRegistry(out).WithActions(actions)
+	return config.NewRegistry(out).WithOwners(seen).WithActions(actions)
 }
 
 type namedProvider struct {

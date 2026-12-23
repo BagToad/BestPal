@@ -365,6 +365,13 @@ func TestFormatValue(t *testing.T) {
 		{"bool off", config.Setting{Kind: config.KindBool}, "false", "❌ Off"},
 		{"enum label", config.Setting{Kind: config.KindEnum, EnumOptions: []config.Option{{Value: "a", Label: "Apple"}}}, "a", "Apple"},
 		{"int code", config.Setting{Kind: config.KindInt}, "48", "`48`"},
+		{"duration minutes", config.Setting{Kind: config.KindDuration}, "5m0s", "5 minutes"},
+		{"duration mixed", config.Setting{Kind: config.KindDuration}, "1h30m", "1 hour 30 minutes"},
+		{"duration seconds", config.Setting{Kind: config.KindDuration}, "1s", "1 second"},
+		{"duration zero", config.Setting{Kind: config.KindDuration}, "0s", "0 seconds"},
+		{"duration negative", config.Setting{Kind: config.KindDuration}, "-90m", "-1 hour 30 minutes"},
+		{"duration subsecond", config.Setting{Kind: config.KindDuration}, "1500ms", "1 second 500 milliseconds"},
+		{"duration invalid", config.Setting{Kind: config.KindDuration}, "2d", "`2d`"},
 		{"empty", config.Setting{Kind: config.KindChannel}, "", "_not set_"},
 	}
 	for _, tc := range cases {
@@ -437,10 +444,10 @@ func TestTextChannelOnlySetting(t *testing.T) {
 		return discordgo.MessageComponentInteractionData{Values: []string{"c1"},
 			Resolved: discordgo.ComponentInteractionDataResolved{Channels: map[string]*discordgo.Channel{"c1": {ID: "c1", Type: typ}}}}
 	}
-	assert.Empty(t, pickProblem(st, pick(discordgo.ChannelTypeGuildText)))
-	assert.Contains(t, pickProblem(st, pick(discordgo.ChannelTypeGuildForum)), "regular text channel")
-	assert.Contains(t, pickProblem(st, discordgo.MessageComponentInteractionData{Values: []string{"c1"}}), "regular text channel")
-	assert.Empty(t, pickProblem(config.Setting{Kind: config.KindChannel}, pick(discordgo.ChannelTypeGuildForum)))
+	assert.Empty(t, pickProblem(st, "guild1", pick(discordgo.ChannelTypeGuildText)))
+	assert.Contains(t, pickProblem(st, "guild1", pick(discordgo.ChannelTypeGuildForum)), "regular text channel")
+	assert.Contains(t, pickProblem(st, "guild1", discordgo.MessageComponentInteractionData{Values: []string{"c1"}}), "regular text channel")
+	assert.Empty(t, pickProblem(config.Setting{Kind: config.KindChannel}, "guild1", pick(discordgo.ChannelTypeGuildForum)))
 }
 
 func TestOldSquadCategoryButtonsOpenTheirSection(t *testing.T) {

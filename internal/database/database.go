@@ -72,6 +72,10 @@ func NewDB(dbPath string) (*DB, error) {
 	return db, nil
 }
 
+// SQLDB returns the existing SQL connection pool, borrowed from DB. Callers must
+// not close it or change its connection configuration; DB retains ownership.
+func (db *DB) SQLDB() *sql.DB { return db.conn }
+
 // Close closes the database connection
 func (db *DB) Close() error {
 	err := db.conn.Close()

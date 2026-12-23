@@ -1,5 +1,7 @@
 package config
 
+import "maps"
+
 // This file defines the self-registering settings system. Modules declare the
 // operational settings they own via a ConfigSettings() method; those settings
 // are collected into a Registry that drives the Discord config panel, per-guild
@@ -117,12 +119,14 @@ const (
 type Kind string
 
 const (
-	KindChannel     Kind = "channel"      // a single text/forum channel ID
+	KindChannel     Kind = "channel"      // a single channel ID
 	KindCategory    Kind = "category"     // a single category channel ID
 	KindRole        Kind = "role"         // a single role ID
+	KindRoleList    Kind = "role_list"    // a CSV list of role IDs
 	KindChannelList Kind = "channel_list" // a CSV list of channel IDs
 	KindBool        Kind = "bool"         // a toggle
 	KindEnum        Kind = "enum"         // one of EnumOptions
+	KindEnumList    Kind = "enum_list"    // a CSV list of EnumOptions
 	KindInt         Kind = "int"          // an integer entered via modal
 	KindDuration    Kind = "duration"     // a Go duration (e.g. "48h") via modal
 	KindString      Kind = "string"       // free text via modal
@@ -164,10 +168,11 @@ var categoryOrder = []Category{
 	CategoryMisc,
 }
 
-// Option is a single choice for a KindEnum setting.
+// Option is a single choice for a KindEnum or KindEnumList setting.
 type Option struct {
-	Value string
-	Label string
+	Value   string
+	Label   string
+	Aliases []string // accepted legacy values; edits save Value
 }
 
 // Setting is a UI-agnostic descriptor for one per-guild config value. Modules
@@ -181,13 +186,21 @@ type Setting struct {
 	Description string
 	Kind        Kind
 	Default     any
-	EnumOptions []Option // populated for KindEnum
+	EnumOptions []Option // populated for KindEnum and KindEnumList
+	// Topic opts a category into direct topic navigation.
+	Topic            string
+	TopicDescription string
 	// Section is an optional subheading that groups settings within a
 	// category's panel.
 	Section string
-	// TextChannelOnly limits a KindChannel setting to regular text channels.
+	// TextChannelOnly limits channel selectors to regular text channels.
 	TextChannelOnly bool
-	Validate        func(string) error // optional; nil means validate by Kind
+	// VoiceChannelOnly limits channel selectors to voice channels.
+	VoiceChannelOnly bool
+	Validate         func(string) error // optional; nil means validate by Kind
+	// ValidateForGuild runs after input validation with the editing guild.
+	// A reset validates the resolved env/default value before clearing.
+	ValidateForGuild func(guildID, value string) error
 }
 
 // ConfigProvider is implemented by any component that owns config settings
@@ -219,12 +232,40 @@ type Registry struct {
 	settings []Setting
 	byKey    map[string]Setting
 	actions  []Action
+	owners   map[string]string
 }
 
 // WithActions records the panel action buttons and returns the registry.
 func (r *Registry) WithActions(actions []Action) *Registry {
 	r.actions = actions
 	return r
+}
+
+// WithOwners records which module supplied each key for diagnostics.
+func (r *Registry) WithOwners(owners map[string]string) *Registry {
+	r.owners = maps.Clone(owners)
+	return r
+}
+
+// Owner returns the module name for a key, or "" when it is not known.
+func (r *Registry) Owner(key string) string {
+	if r == nil {
+		return ""
+	}
+	return r.owners[key]
+}
+
+// HasOwner reports whether the registry contains a setting from this module.
+func (r *Registry) HasOwner(owner string) bool {
+	if r == nil {
+		return false
+	}
+	for _, candidate := range r.owners {
+		if candidate == owner {
+			return true
+		}
+	}
+	return false
 }
 
 // ActionsByCategory returns the action buttons in a category, in registration order.

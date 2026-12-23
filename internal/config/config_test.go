@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -8,6 +9,81 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestValidateValueForGuildPreservesInputValidation(t *testing.T) {
+	inputErr := errors.New("input rejected")
+	guildErr := errors.New("guild rejected")
+	var calls []string
+	st := Setting{Kind: KindInt, ValidateForGuild: func(guildID, value string) error {
+		calls = append(calls, guildID+":"+value)
+		return guildErr
+	}}
+	require.Error(t, ValidateValueForGuild(st, "guild-a", "not-an-int"))
+	require.Empty(t, calls)
+	require.ErrorIs(t, ValidateValueForGuild(st, "guild-b", "4"), guildErr)
+	require.Equal(t, []string{"guild-b:4"}, calls)
+
+	calls = nil
+	st.Validate = func(value string) error {
+		calls = append(calls, "input:"+value)
+		if value == "rejected" {
+			return inputErr
+		}
+		return nil
+	}
+	require.ErrorIs(t, ValidateValueForGuild(st, "guild-a", "rejected"), inputErr)
+	require.Equal(t, []string{"input:rejected"}, calls)
+	calls = nil
+	require.ErrorIs(t, ValidateValueForGuild(st, "guild-a", "-1"), guildErr)
+	require.Equal(t, []string{"input:-1", "guild-a:-1"}, calls, "a custom validator retains its existing input semantics")
+
+	calls = nil
+	require.NoError(t, ValidateValue(st, "-1"), "legacy callers do not run contextual validation without a guild")
+	require.Equal(t, []string{"input:-1"}, calls)
+	st.ValidateForGuild = nil
+	calls = nil
+	require.NoError(t, ValidateValueForGuild(st, "guild-a", "-1"))
+	require.Equal(t, []string{"input:-1"}, calls)
+
+	st = Setting{Kind: KindEnum, EnumOptions: []Option{{Value: "a"}}, Validate: func(string) error {
+		t.Fatal("invalid enum should be rejected before custom validation")
+		return nil
+	}, ValidateForGuild: func(string, string) error {
+		t.Fatal("invalid enum should be rejected before guild validation")
+		return nil
+	}}
+	require.Error(t, ValidateValueForGuild(st, "guild-a", "invalid"))
+}
+
+func TestEnumAndEnumListAliases(t *testing.T) {
+	options := []Option{
+		{Value: "alpha", Label: "First choice", Aliases: []string{"alpha-old", "alpha-v1"}},
+		{Value: "beta", Label: "Second choice"},
+	}
+	for _, value := range []string{"alpha", "alpha-old", "alpha-v1", "beta"} {
+		require.NoError(t, ValidateValue(Setting{Kind: KindEnum, EnumOptions: options}, value))
+	}
+	for _, raw := range []string{"", "alpha-old", " alpha-v1, beta ", "alpha,beta"} {
+		require.NoError(t, ValidateValue(Setting{Kind: KindEnumList, EnumOptions: options}, raw))
+	}
+	for _, raw := range []string{"unknown", "alpha,alpha", "alpha-old,alpha", "alpha-old,alpha-v1"} {
+		require.Error(t, ValidateValue(Setting{Kind: KindEnumList, EnumOptions: options}, raw))
+	}
+	var seen string
+	st := Setting{Kind: KindEnumList, EnumOptions: options, ValidateForGuild: func(guild, raw string) error {
+		seen = guild + ":" + raw
+		return nil
+	}}
+	require.Error(t, ValidateValueForGuild(st, "guild-a", "alpha,alpha-old"))
+	require.Empty(t, seen)
+	require.NoError(t, ValidateValueForGuild(st, "guild-b", "alpha,beta"))
+	require.Equal(t, "guild-b:alpha,beta", seen)
+
+	options[0].Aliases = append(options[0].Aliases, "beta")
+	option, found := MatchOption(options, "beta")
+	require.True(t, found)
+	require.Equal(t, "beta", option.Value, "canonical values take priority over another option's alias")
+}
 
 func TestLoad(t *testing.T) {
 	tmpDir := t.TempDir()

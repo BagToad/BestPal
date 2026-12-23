@@ -22,6 +22,52 @@ internal/commands/
 - **Dependencies**: Shared resources (Config, DB, IGDB Client, Session)
 - **CommandModule Interface**: Contract all modules implement via `Register()`
 
+### Optional Discord Provider
+
+`guard.Engine` provides a build-time integration point. A provider can register
+an engine or a session-aware factory with `guard.RegisterEngine` or
+`guard.RegisterFactory` before `bot.New`. The default engine adds no commands,
+event handlers, or gateway intents.
+
+Providers return application command definitions and handle interactions they
+own. Component and modal handlers return `false` for unowned IDs so existing
+modules retain their fallback routing. Event handlers use DiscordGo's
+`Session.AddHandler` signature, including raw gateway handlers. Requested
+intents are added to the existing set. An engine may also implement
+`guard.Service` to use normal module service and scheduler registration.
+
+An engine can implement `guard.DatabaseBinder` with `BindDatabase(*sql.DB) error`
+to borrow the bot's existing database. It must not close the pool or change its
+connection configuration. Binding errors are logged generically without stopping
+other modules; the provider remains responsible for its unavailable state.
+
+An engine can implement `guard.ConfigProvider` to declare per-guild settings
+for `/config`. It can also implement `guard.ConfigBinder` to receive a getter
+for stored guild overrides; when it returns `false`, the provider handles its
+own environment or default values. Existing module settings take precedence
+when keys overlap. Settings support role and channel lists; channel lists can
+restrict selections to voice channels.
+
+`Setting.Validate` checks input only. `Setting.ValidateForGuild` runs afterward
+with the editing guild and proposed value. It also checks resets before an
+override is removed, using the environment value or descriptor `Default`.
+Providers with separate environment configuration should publish their fallback
+in `Default`. Settings without the contextual validator keep their existing
+reset behavior.
+
+`Setting.Topic` opts a category into a native topic chooser. Topics follow
+descriptor order, with up to 25 topics per category. Each topic paginates
+independently; `TopicDescription` adds help and `Section` remains a subheading.
+Untopiced fields in a mixed category appear under General. Categories without
+topics keep their existing layout.
+
+`KindEnumList` renders a multi-choice select with 1 to 25 `EnumOptions`. Values
+are stored as CSV, while the panel displays option labels. `Option.Aliases`
+recognizes older values without rewriting stored data; edits save `Value`.
+Repeated choices, including aliases for the same value, are rejected.
+Durations display in plain language while the editor and store keep Go
+duration syntax such as `5m`, `2h`, or `30s`.
+
 ## Common Tasks
 
 ### Adding a Simple Command

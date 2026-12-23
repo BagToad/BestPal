@@ -41,6 +41,13 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 			return cfg.ForGuild(guildID).OverrideValue(key)
 		})
 	}
+	if binder, ok := m.provider().(guard.DatabaseBinder); ok && deps != nil && deps.DB != nil {
+		if err := binder.BindDatabase(deps.DB.SQLDB()); err != nil {
+			if m.config != nil && m.config.Logger != nil {
+				m.config.Logger.Error("guard: provider initialization failed")
+			}
+		}
+	}
 	if cmds == nil {
 		cmds = make(map[string]*types.Command)
 	}

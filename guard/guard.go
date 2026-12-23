@@ -2,6 +2,7 @@
 package guard
 
 import (
+	"database/sql"
 	"errors"
 	"reflect"
 	"sync"
@@ -22,6 +23,12 @@ type Engine interface {
 	RegisterHandlers(add func(any) func())
 	// Intents are added to the bot's existing gateway intents, not substituted.
 	Intents() discordgo.Intent
+}
+
+// DatabaseBinder is optional. The database is borrowed from the bot and retains
+// its existing connection configuration. Providers must not close it.
+type DatabaseBinder interface {
+	BindDatabase(*sql.DB) error
 }
 
 // Service is optional. An engine that also implements it participates in the

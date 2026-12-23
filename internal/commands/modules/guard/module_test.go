@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -17,6 +18,52 @@ type configEngine struct {
 	settings []guard.Setting
 	get      func(string, string) (string, bool)
 	binds    int
+}
+
+type databaseEngine struct {
+	guard.Noop
+	bind func(*sql.DB) error
+}
+
+func (e *databaseEngine) BindDatabase(db *sql.DB) error { return e.bind(db) }
+
+func TestDatabaseBindingUsesExistingConnection(t *testing.T) {
+	db, err := database.NewDB(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	binds := 0
+	engine := &databaseEngine{bind: func(conn *sql.DB) error {
+		binds++
+		require.Same(t, db.SQLDB(), conn)
+		return nil
+	}}
+	deps := &types.Dependencies{DB: db, Guard: engine}
+	mod := New(deps)
+	mod.Register(nil, deps)
+	require.Equal(t, 1, binds)
+	require.NoError(t, mod.Err())
+	require.NoError(t, db.SQLDB().Ping())
+	require.Equal(t, 1, db.SQLDB().Stats().MaxOpenConnections)
+}
+
+func TestDatabaseBindingIsOptionalWithoutDatabase(t *testing.T) {
+	engine := &databaseEngine{bind: func(*sql.DB) error {
+		t.Fatal("binding must not run without a database")
+		return nil
+	}}
+	mod := New(&types.Dependencies{Guard: engine})
+	mod.Register(nil, nil)
+	mod.Register(nil, &types.Dependencies{})
+	require.NoError(t, mod.Err())
+
+	db, err := database.NewDB(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	deps := &types.Dependencies{DB: db}
+	noop := New(deps)
+	noop.Register(nil, deps)
+	require.NoError(t, noop.Err())
+	require.NoError(t, db.SQLDB().Ping())
 }
 
 func (e *configEngine) ConfigSettings() []guard.Setting { return e.settings }

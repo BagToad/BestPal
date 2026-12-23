@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -49,6 +50,54 @@ type configGuardEngine struct {
 	testGuardEngine
 	settings []guard.Setting
 	get      func(string, string) (string, bool)
+}
+
+type databaseGuardEngine struct {
+	configGuardEngine
+	conn *sql.DB
+	err  error
+}
+
+func (e *databaseGuardEngine) BindDatabase(conn *sql.DB) error {
+	e.conn = conn
+	return e.err
+}
+
+func TestGuardDatabaseBindingFailurePreservesRegistration(t *testing.T) {
+	cfg := config.NewMockConfig(map[string]any{"database_path": filepath.Join(t.TempDir(), "commands.db")})
+	var output bytes.Buffer
+	cfg.Logger.SetOutput(&output)
+	session, err := discordgo.New("Bot test")
+	require.NoError(t, err)
+	handled := false
+	engine := &databaseGuardEngine{
+		configGuardEngine: configGuardEngine{
+			testGuardEngine: testGuardEngine{
+				commands: []*discordgo.ApplicationCommand{{Name: "example"}},
+				handle: func(*discordgo.Session, *discordgo.InteractionCreate) bool {
+					handled = true
+					return true
+				},
+			},
+			settings: []guard.Setting{{Key: "example", Category: guard.CategoryMisc, Kind: guard.KindBool}},
+		},
+		err: errors.New("provider-specific detail"),
+	}
+	h := NewModuleHandlerWithGuard(cfg, session, engine)
+	t.Cleanup(func() { require.NoError(t, h.GetDB().Close()) })
+	require.Same(t, h.GetDB().SQLDB(), engine.conn)
+	require.NoError(t, h.Validate())
+	require.NoError(t, engine.conn.Ping())
+	require.NotNil(t, h.GetModule("ping"))
+	require.NotNil(t, h.commands["ping"])
+	require.NotNil(t, h.commands["example"])
+	_, found := h.CollectConfigSettings().Get("example")
+	require.True(t, found)
+	require.NotNil(t, engine.get)
+	h.HandleInteraction(session, slashInteraction("example"))
+	require.True(t, handled, "the provider keeps responsibility for interaction feedback")
+	require.Contains(t, output.String(), "guard: provider initialization failed")
+	require.NotContains(t, output.String(), engine.err.Error())
 }
 
 func (e *configGuardEngine) ConfigSettings() []guard.Setting { return e.settings }

@@ -36,6 +36,11 @@ modules retain their fallback routing. Event handlers use DiscordGo's
 intents are added to the existing set. An engine may also implement
 `guard.Service` to use normal module service and scheduler registration.
 
+An engine can implement `guard.DatabaseBinder` with `BindDatabase(*sql.DB) error`
+to borrow the bot's existing database. It must not close the pool or change its
+connection configuration. Binding errors are logged generically without stopping
+other modules; the provider remains responsible for its unavailable state.
+
 An engine can implement `guard.ConfigProvider` to declare per-guild settings
 for `/config`. It can also implement `guard.ConfigBinder` to receive a getter
 for stored guild overrides; when it returns `false`, the provider handles its

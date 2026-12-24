@@ -140,7 +140,7 @@ func TestCollectConfigSettingsCoversAllKeys(t *testing.T) {
 	}
 
 	actions := reg.ActionsByCategory(config.CategoryVending)
-	require.Len(t, actions, 1, "vending settings should open the administrator-only manager")
+	require.Len(t, actions, 1, "vending settings should open the same manager as /vending manage")
 
 	// Every setting must have a category and a known Kind.
 	for _, s := range reg.All() {

@@ -23,7 +23,7 @@ Each module encapsulates:
 | **prune** | `/prune-inactive`, `/prune-forum` | Complex | User/thread cleanup |
 | **lfg** | `/lfg`, `/lfg-admin` | Advanced | Modals, component interactions |
 | **trickortreat** | `/bucket`, `/candy-leaderboard`, `/spawn-bowl`, `/reset-bowl`, `/candy`, `/candy-export`, `/debug-empty-bowl` | Advanced | Halloween candy bowls: scheduled spawns, buttons, 20 trick outcomes |
-| **vending** | `/vending manage`, `/vending propose`, `/vending-bonus`, `/vending-modifiers` | Advanced | Lilly's Pad: a persistent shop for general things. Mods manage reusable prompts. Weekly restocks require admin approval. |
+| **vending** | `/vending manage`, `/vending propose`, `/vending-bonus` | Advanced | Lilly's Pad: a persistent shop for general things. Mods manage prompts under **Modifiers** in `/vending manage`. Weekly restocks require admin approval. |
 | **score** | `/give`, `/score`, `/things`, `/leaderboard`, `/managethings`, `/take` | Advanced | General things, moderator grants, player gifts and named collection lookups |
 | **advent** | `/advent`, `/advent-leaderboard`, `/trade`, `/advent-admin`, `/advent-export` | Advanced | Holiday advent calendar: daily doors with a 48h grace window on a sticky rendered panel, daily activity log, set collecting in the `score` collection, public trades, bonus doors, settings in `/config` → Advent Calendar |
 | **msgsearch** | `/search` | Medium | Moderator export of Discord guild message search to CSV, with page ranges |

@@ -28,9 +28,10 @@ func selectShelf(items database.VendingShelf, id, placeholder string) discordgo.
 }
 
 func manager(st database.VendingMachine) *data {
+	modifiers := secondary("modifiers", "Modifiers")
 	if !st.Configured() {
 		return message("**Set up Lilly's Pad**\nChoose a panel channel and a private review channel. No history is read unless you enable it.",
-			row(button("channels", "Choose channels", discordgo.PrimaryButton), secondary("settings", "Settings")))
+			row(button("channels", "Choose channels", discordgo.PrimaryButton), modifiers, secondary("settings", "Settings")))
 	}
 	state := "Open"
 	if st.Waiting {
@@ -50,7 +51,7 @@ func manager(st database.VendingMachine) *data {
 	}
 	return message(status,
 		row(selectShelf(st.Items, "live:"+st.EditKey, "Edit a live shelf")),
-		row(button("next", "Next delivery", discordgo.PrimaryButton), secondary("modifiers", "Modifiers"), secondary("wallets", "Wallets"), secondary("settings", "Settings")),
+		row(button("next", "Next delivery", discordgo.PrimaryButton), modifiers, secondary("wallets", "Wallets"), secondary("settings", "Settings")),
 		row(secondary("repost", "Repost panel"), toggle))
 }
 

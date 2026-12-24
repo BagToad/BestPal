@@ -38,7 +38,7 @@ func modifierList(st database.VendingMachine) *data {
 	}
 	add := button("mod-add:"+st.ModifierKey, "Add modifier", discordgo.PrimaryButton)
 	add.Disabled = len(st.Modifiers) >= maxModifiers
-	rows = append(rows, row(add))
+	rows = append(rows, row(add, secondary("manage", "Back")))
 	return message(fmt.Sprintf("**Restock modifiers** · %d/%d\nAdmins can queue one prompt under **Next delivery**. Library changes won't affect live stock, existing drafts or queued prompts.", len(st.Modifiers), maxModifiers), rows...)
 }
 

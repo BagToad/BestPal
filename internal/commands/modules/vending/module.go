@@ -48,17 +48,17 @@ func New(deps *types.Dependencies, agent *agentengine.Agent) *Module {
 }
 
 func (m *Module) ConfigActions() []config.Action {
-	return []config.Action{{Category: config.CategoryVending, Label: "Manage machine (Administrator)", CustomID: prefix + "manage"}}
+	return []config.Action{{Category: config.CategoryVending, Label: "Manage machine", CustomID: prefix + "manage"}}
 }
 
 func (m *Module) Register(cmds map[string]*types.Command, _ *types.Dependencies) {
 	guild := &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild}
-	admin, mod := int64(discordgo.PermissionAdministrator), int64(discordgo.PermissionBanMembers)
+	mod := int64(discordgo.PermissionBanMembers)
 	cmds["vending"] = &types.Command{
-		ApplicationCommand: &discordgo.ApplicationCommand{Name: "vending", Description: "Manage Lilly's Pad", Contexts: guild, DefaultMemberPermissions: &admin,
+		ApplicationCommand: &discordgo.ApplicationCommand{Name: "vending", Description: "Manage Lilly's Pad", Contexts: guild, DefaultMemberPermissions: &mod,
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "manage", Description: "Set up and manage the vending machine"},
-				{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "propose", Description: "Ask Lilly for a restock proposal in the admin channel"},
+				{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "manage", Description: "Manage restock modifiers and vending machine settings"},
+				{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "propose", Description: "Ask Lilly for a restock proposal in the admin channel (Administrator)"},
 			}},
 		HandlerFunc: m.handle,
 	}
@@ -70,10 +70,6 @@ func (m *Module) Register(cmds map[string]*types.Command, _ *types.Dependencies)
 				{Type: discordgo.ApplicationCommandOptionString, Name: "reason", Description: "Why (visible to admins)", Required: true, MaxLength: 100},
 			}},
 		HandlerFunc: m.handle,
-	}
-	cmds["vending-modifiers"] = &types.Command{
-		ApplicationCommand: &discordgo.ApplicationCommand{Name: "vending-modifiers", Description: "Manage reusable restock prompts for Lilly", Contexts: guild, DefaultMemberPermissions: &mod},
-		HandlerFunc:        m.handle,
 	}
 }
 
@@ -118,9 +114,6 @@ func interactionAction(i *discordgo.InteractionCreate) (string, string) {
 		cmd := i.ApplicationCommandData()
 		if cmd.Name == "vending-bonus" {
 			return "bonus", ""
-		}
-		if cmd.Name == "vending-modifiers" {
-			return "modifiers", ""
 		}
 		if cmd.Name == "vending" && len(cmd.Options) == 1 {
 			return cmd.Options[0].Name, ""
@@ -212,6 +205,14 @@ func (m *Module) dispatch(i *discordgo.InteractionCreate, action, arg string) (*
 		return m.resolve(i, arg, action == "cancel")
 	case "pick", "coins", "help":
 		return m.player(i, action, arg)
+	case "manage":
+		if !utils.HasBanPermissions(i) {
+			return message("You need Ban Members to manage Lilly's Pad."), nil
+		}
+		if !administrator(i) {
+			return message("**Manage Lilly's Pad**\nAdd, edit or delete restock prompts for Lilly.",
+				row(button("modifiers", "Modifiers", discordgo.PrimaryButton))), nil
+		}
 	case "modifiers", "mod-view", "mod-add", "mod-edit", "mod-save", "mod-delete":
 		if !utils.HasBanPermissions(i) {
 			return message("You need Ban Members to manage modifier prompts."), nil
@@ -224,7 +225,7 @@ func (m *Module) dispatch(i *discordgo.InteractionCreate, action, arg string) (*
 		return m.bonus(i)
 	}
 	if !administrator(i) {
-		return message("You need Administrator to manage Lilly's Pad."), nil
+		return message("You need Administrator for this action."), nil
 	}
 	st, err := m.db.Vending(i.GuildID)
 	if err != nil {

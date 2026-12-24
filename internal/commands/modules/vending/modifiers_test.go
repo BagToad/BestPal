@@ -6,10 +6,47 @@ import (
 	"testing"
 	"time"
 
+	"gamerpal/internal/commands/types"
 	"gamerpal/internal/database"
 	"github.com/bwmarrin/discordgo"
 	"github.com/stretchr/testify/require"
 )
+
+func TestManageShowsOnlyModifiersToModerators(t *testing.T) {
+	m := testMachine(t)
+	cmds := make(map[string]*types.Command)
+	m.Register(cmds, nil)
+	require.NotContains(t, cmds, "vending-modifiers")
+	require.Equal(t, int64(discordgo.PermissionBanMembers), *cmds["vending"].ApplicationCommand.DefaultMemberPermissions)
+
+	run := func(sub string, permissions int64) *data {
+		i := component("8", "", false)
+		i.Member.Permissions = permissions
+		i.Type = discordgo.InteractionApplicationCommand
+		i.Data = discordgo.ApplicationCommandInteractionData{Name: "vending", Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: sub, Type: discordgo.ApplicationCommandOptionSubCommand},
+		}}
+		out, err := dispatch(m, i)
+		require.NoError(t, err)
+		return out
+	}
+	require.Empty(t, run("manage", 0).Components)
+	require.Contains(t, run("propose", discordgo.PermissionBanMembers).Content, "Administrator")
+	menu := run("manage", discordgo.PermissionBanMembers)
+	require.Len(t, menu.Components, 1)
+	require.Len(t, menu.Components[0].(discordgo.ActionsRow).Components, 1)
+	require.Equal(t, "modifiers", firstButton(menu))
+	require.NotContains(t, menu.Content, "<#")
+
+	admin := run("manage", discordgo.PermissionAdministrator)
+	buttons := admin.Components[1].(discordgo.ActionsRow).Components
+	var ids []string
+	for _, c := range buttons {
+		ids = append(ids, c.(discordgo.Button).CustomID)
+	}
+	require.Contains(t, ids, prefix+"modifiers")
+	require.Contains(t, ids, prefix+"next")
+}
 
 func TestModeratorLibraryAndAdminOnlyQueue(t *testing.T) {
 	m := testMachine(t)
@@ -36,6 +73,9 @@ func TestModeratorLibraryAndAdminOnlyQueue(t *testing.T) {
 		return i
 	}
 	before := state()
+	library := mod(firstButton(mod("manage")))
+	actions := library.Components[len(library.Components)-1].(discordgo.ActionsRow).Components
+	require.Equal(t, prefix+"manage", actions[len(actions)-1].(discordgo.Button).CustomID)
 	form := mod("mod-add:" + before.ModifierKey)
 	add := submit(form, "Some items are sticky this week.")
 	add.Member.Permissions = 0

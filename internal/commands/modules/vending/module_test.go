@@ -99,7 +99,14 @@ func TestClosedUntilApprovalAndMaintenanceAreBothCleared(t *testing.T) {
 	require.True(t, msg.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu).Disabled)
 	balance, err := dispatch(m, component("7", "coins", false))
 	require.NoError(t, err)
-	require.Equal(t, "🪙 **1 coin**", balance.Content)
+	require.Empty(t, balance.Content)
+	require.Len(t, balance.Embeds, 1)
+	require.Len(t, balance.Files, 1)
+	require.Equal(t, &discordgo.MessageEmbedAuthor{
+		Name: "1 coin", IconURL: "attachment://" + balance.Files[0].Name,
+	}, balance.Embeds[0].Author)
+	_, err = png.Decode(balance.Files[0].Reader)
+	require.NoError(t, err)
 	click(firstButton(click("maintenance:" + st.EditKey)))
 	click("manual:" + get().ReviewKey)
 	oldKey := get().ReviewKey

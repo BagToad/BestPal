@@ -18,6 +18,51 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRestorePanelsUpdatesOnlyThePublicTitleOnce(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Panel.Dirty = false
+		st.Review = database.VendingMessage{Channel: "3", ID: "5"}
+		return nil
+	}))
+	s, err := discordgo.New("")
+	require.NoError(t, err)
+	m.session = s
+	panel := `{"embeds":[{"title":"Lilly's Pad","description":"Restock soon","image":{"url":"attachment://machine.png"}}]}`
+	edits := 0
+	s.Client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/channels/3/messages/5"):
+			return jsonResponse(`{"embeds":[{"title":"Manual restock"}]}`), nil
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/channels/2/messages/4"):
+			return jsonResponse(panel), nil
+		case r.Method == "PATCH" && strings.HasSuffix(r.URL.Path, "/channels/2/messages/4"):
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			edits++
+			panel = string(body)
+			return jsonResponse(panel), nil
+		default:
+			return nil, fmt.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+	require.NoError(t, m.restorePanels())
+	require.NoError(t, m.restorePanels())
+	require.Equal(t, 1, edits)
+	var edit discordgo.MessageEdit
+	require.NoError(t, json.Unmarshal([]byte(panel), &edit))
+	require.Nil(t, edit.Attachments)
+	require.Nil(t, edit.Components)
+	require.NotNil(t, edit.Embeds)
+	require.Len(t, *edit.Embeds, 1)
+	embed := (*edit.Embeds)[0]
+	require.Equal(t, "🐸", embed.Title)
+	require.Equal(t, "Restock soon", embed.Description)
+	require.Equal(t, &discordgo.MessageEmbedImage{URL: "attachment://machine.png"}, embed.Image)
+}
+
 func TestFridayRestockNeedsAdminApproval(t *testing.T) {
 	m := testMachine(t)
 	s, err := discordgo.New("")

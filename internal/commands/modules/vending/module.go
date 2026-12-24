@@ -23,9 +23,9 @@ import (
 )
 
 const (
-	prefix = "vend:"
-	brand  = "Lilly's Pad"
-	green  = 0x82e1ac
+	prefix     = "vend:"
+	panelTitle = "🐸"
+	green      = 0x82e1ac
 )
 
 type Module struct {
@@ -288,7 +288,17 @@ func (m *Module) player(i *discordgo.InteractionCreate, action, arg string) (*da
 		return nil, err
 	}
 	if action == "coins" {
-		return message("🪙 **" + coins(w.Total()) + "**"), nil
+		icon, err := artwork.ReadFile("assets/coin.png")
+		if err != nil {
+			return nil, err
+		}
+		return &data{
+			Embeds: []*discordgo.MessageEmbed{{
+				Color:  green,
+				Author: &discordgo.MessageEmbedAuthor{Name: coins(w.Total()), IconURL: "attachment://coin.png"},
+			}},
+			Files: []*discordgo.File{pngFile("coin.png", icon)},
+		}, nil
 	}
 	if st.Closed(m.now()) {
 		return nil, database.ErrVendingClosed

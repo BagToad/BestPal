@@ -34,6 +34,9 @@ func (m *Module) restorePanels() error {
 	if m.db == nil || m.session == nil {
 		return nil
 	}
+	// Keep a startup title edit from overwriting a concurrent stock update.
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
 	guild := m.cfg.GetGamerPalsServerID()
 	st, err := m.db.Vending(guild)
 	if err != nil || !st.Configured() {
@@ -43,7 +46,12 @@ func (m *Module) restorePanels() error {
 		if post.ID == "" || post.Dirty {
 			continue
 		}
-		if _, err := m.session.ChannelMessage(post.Channel, post.ID); err != nil {
+		msg, err := m.session.ChannelMessage(post.Channel, post.ID)
+		if err == nil && post.ID == st.Panel.ID && len(msg.Embeds) == 1 && msg.Embeds[0].Title != panelTitle {
+			msg.Embeds[0].Title = panelTitle
+			_, err = m.session.ChannelMessageEditEmbeds(post.Channel, post.ID, msg.Embeds)
+		}
+		if err != nil {
 			if !missingMessage(err) {
 				return err
 			}
@@ -242,7 +250,7 @@ func panelMessage(st database.VendingMachine, now time.Time) (*discordgo.Message
 	if err != nil {
 		return nil, err
 	}
-	embed := &discordgo.MessageEmbed{Title: brand, Color: green, Image: &discordgo.MessageEmbedImage{URL: "attachment://machine.png"}}
+	embed := &discordgo.MessageEmbed{Title: panelTitle, Color: green, Image: &discordgo.MessageEmbedImage{URL: "attachment://machine.png"}}
 	pick := discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: prefix + "pick:" + st.SaleKey, Placeholder: "Choose a thing"}
 	available := false
 	for j, item := range st.Items {

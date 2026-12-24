@@ -93,6 +93,8 @@ environment (see `config.example.yaml`).
 
 Each rectangle is one unit. Pick a thing to see the price and confirm
 privately. It goes straight into `/score`, not a separate collection.
+
+**My coins** shows your total balance privately, including bonus coins.
 The weekly allowance and regular cap both default to one coin. Optional
 moderator bonuses can exceed the cap. They are spent first and expire at
 the next weekly top-up. Buy as often as your balance and stock allow.

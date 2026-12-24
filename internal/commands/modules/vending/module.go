@@ -325,6 +325,9 @@ func (m *Module) player(i *discordgo.InteractionCreate, action, arg string) (*da
 		return nil, database.ErrVendingStale
 	}
 	item := st.Items[idx]
+	if item.Skipped {
+		return message(codes[idx] + " is unavailable this week."), nil
+	}
 	if item.Left == 0 {
 		return message(codes[idx] + " is sold out."), nil
 	}

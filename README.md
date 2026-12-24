@@ -96,9 +96,11 @@ Each rectangle is one unit. Pick a thing to see the price and confirm
 privately. It goes straight into `/score`, not a separate collection.
 
 **My coins** shows your total balance privately, including bonus coins.
-The weekly allowance and regular cap both default to one coin. Optional
-moderator bonuses can exceed the cap. They are spent first and expire at
-the next weekly top-up. Buy as often as your balance and stock allow.
+New machines add one coin a week and let players save up to three regular
+coins. Existing machines keep their settings. Change the cap under
+**Settings > Economy**. Optional moderator bonuses can exceed the cap.
+They are spent first and expire at the next weekly top-up. Buy as often
+as your balance and stock allow.
 
 At the scheduled time the machine goes **Out of order**. Lilly posts each
 new proposal in its own admin message. Edits and approval update that
@@ -107,11 +109,29 @@ a proposal she reads up to 500 recent messages per selected ideas channel
 from the past seven days. The review shows how many passed the filters
 per channel and flags channels she couldn't read.
 
+Lilly can bring back any eligible general thing that members hold, even
+if nobody mentioned it this week. Buying the same thing adds to your
+existing `/score` and `/leaderboard` count. Lilly can also invent one
+regular per order, backed by two distinct messages from the ideas channels.
+
+Sales inform the order without forcing a refill or a replacement. Lilly
+can rotate one occupied, unpinned shelf, even after a sellout. Stocked
+shelves get 2 to 6 units at 1 to 3 coins. Without bonuses, prices cannot
+exceed the regular cap. At least two stocked choices must be affordable
+on one weekly allowance.
+
+An unpinned regular can skip one delivery. To do this in the preview,
+keep its name and price and enter `0` for stock. The shelf stays blank
+and unavailable to buy. The next order starts from its usual quantity.
+Missing a delivery doesn't count as a week of poor sales.
+
 In `/vending manage`, moderators can open **Modifiers** to save a public
 name and a prompt like "Some things are sticky this week." The starter
-prompts, including Low Tide, are editable too. These are suggestions for
-Lilly, not formulas. The other sections require Administrator.
-Review the proposed names, prices and quantities before approving.
+prompts are editable too. Sticky asks Lilly to prefix the original name
+with `sticky `, Factory Seconds offers slightly damaged things for one
+coin, and Supply chain issues can mean a substitute or an empty shelf.
+These are prompts, not formulas. The other sections require Administrator.
+Review the regular order and any weekly changes before approving.
 
 Administrators can turn automatic modifiers on or off in **Settings >
 Restock rules** and set the number of normal weeks between them. Under

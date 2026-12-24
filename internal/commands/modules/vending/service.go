@@ -258,7 +258,7 @@ func panelMessage(st database.VendingMachine, now time.Time) (*discordgo.Message
 	pick := discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: prefix + "pick:" + st.SaleKey, Placeholder: "Choose a thing"}
 	available := false
 	for j, item := range st.Items {
-		if item.Name == "" {
+		if item.Name == "" || item.Skipped {
 			continue
 		}
 		left := "Sold out"
@@ -370,10 +370,16 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 					price = coins(int64(old.Price)) + " to " + price
 				}
 				line := fmt.Sprintf("**%s · %s** · %s · %d in stock", codes[j], clean(item.Name), price, item.Stock)
-				if p.Modifier != nil && p.Modifier.Base[j] != item {
-					base := p.Modifier.Base[j]
+				base := item
+				if p.Modifier != nil {
+					base = p.Modifier.Base[j]
+				}
+				if item.Skipped {
+					line = fmt.Sprintf("**%s · %s** · Skipped this week. Normally %d at %s.", codes[j], clean(item.Name), item.Stock, price)
+				} else if base != item {
 					line += fmt.Sprintf("\nNormally %s · %s · %d in stock", clean(base.Name), coins(int64(base.Price)), base.Stock)
-				} else if old.Name != "" && item.Name != old.Name {
+				}
+				if old.Name != "" && base.Name != old.Name {
 					line += "\nReplaces " + clean(old.Name) + "."
 				}
 				if p.Reasons[j] != "" {

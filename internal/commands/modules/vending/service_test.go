@@ -220,7 +220,9 @@ func TestEachDraftReadsIdeasOnceAndReportsOnlyFilteredCounts(t *testing.T) {
 			return nil, fmt.Errorf("unexpected request to %s", path)
 		}
 	})
+	attempts := 0
 	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
+		attempts++
 		for range 2 {
 			result, err := tools[0].Handler(copilot.ToolInvocation{ToolName: "stock_report", Arguments: map[string]any{}})
 			require.NoError(t, err)
@@ -234,12 +236,16 @@ func TestEachDraftReadsIdeasOnceAndReportsOnlyFilteredCounts(t *testing.T) {
 		for j, item := range st.Items {
 			rows = append(rows, map[string]any{"code": codes[j], "name": item.Name, "price": item.Price, "stock": item.Stock})
 		}
+		if attempts == 1 {
+			rows[0]["reason"] = strings.Repeat("a", 101)
+		}
 		b, err := json.Marshal(map[string]any{"shelves": rows})
 		return string(b), err
 	}
 	for n := 1; n <= 2; n++ {
 		st.Proposal, err = m.buildProposal(t.Context(), "1", st)
 		require.NoError(t, err)
+		require.Equal(t, n+1, attempts, "one extra attempt for the overlong explanation")
 		require.Equal(t, 5*n, pages)
 		st.ChangeReview("ready")
 		summary := reviewMessage(st).Embeds[0].Fields[0]

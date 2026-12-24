@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -37,18 +38,21 @@ CREATE TABLE IF NOT EXISTS vending_ledger (
 CREATE INDEX IF NOT EXISTS idx_vending_history ON vending_ledger(guild_id,user_id,created);
 `
 
-const ShelfCount = 6
+const (
+	ShelfCount          = 6
+	vendingHistoryWeeks = 8
+)
 
 type VendingSettings struct {
-	Channel, Admin                  string
-	Ideas                           []string
-	Day                             time.Weekday
-	Hour, Minute                    int
-	Zone                            string
-	Allowance, RegularCap           int64
-	Bonuses                         bool
-	ReplaceAt, IncreaseAt, Cooldown int
-	AutoModifiers                   bool
+	Channel, Admin        string
+	Ideas                 []string
+	Day                   time.Weekday
+	Hour, Minute          int
+	Zone                  string
+	Allowance, RegularCap int64
+	Bonuses               bool
+	Cooldown              int
+	AutoModifiers         bool
 }
 
 type VendingModifier struct {
@@ -56,21 +60,66 @@ type VendingModifier struct {
 	Prompt string `json:"prompt"`
 }
 
+const (
+	stickyPrompt  = "Some things are sticky this week. Choose which unpinned things are affected. For each, put the lowercase word sticky and one space before the full regular name. Copy the rest exactly, including every word, symbol and capital letter. No other changes to the name."
+	secondsPrompt = "Some things arrived slightly damaged. Give affected items ordinary, recognizable imperfections. Sell them for one coin."
+)
+
 func starterModifiers() []VendingModifier {
 	return []VendingModifier{
 		{Name: "Low Tide", Prompt: "Halve the usual stock on each shelf, rounding up. Leave at least two of each thing."},
-		{Name: "Sticky", Prompt: "Some things are sticky this week. Give a few of them suitably sticky names."},
-		{Name: "Factory Seconds", Prompt: "A few things arrived with very specific, harmless defects. Put the defect in the name and sell those things for one coin."},
+		{Name: "Sticky", Prompt: stickyPrompt},
+		{Name: "Factory Seconds", Prompt: secondsPrompt},
+		{Name: "Supply chain issues", Prompt: "One regular item didn't arrive. Even a bestseller can miss a delivery. Leave its shelf empty or find a questionable temporary substitute. Keep the regular for next week."},
 	}
+}
+
+func upgradeStarterModifiers(mods []VendingModifier) []VendingModifier {
+	for j, mod := range mods {
+		switch mod {
+		case VendingModifier{Name: "Sticky", Prompt: "Some things are sticky this week. Give a few of them suitably sticky names."}:
+			mods[j].Prompt = stickyPrompt
+		case VendingModifier{Name: "Factory Seconds", Prompt: "A few things arrived with very specific, harmless defects. Put the defect in the name and sell those things for one coin."}:
+			mods[j].Prompt = secondsPrompt
+		}
+	}
+	// Only extend an intact starter library. Don't recreate removed prompts.
+	defaults := starterModifiers()
+	if slices.Equal(mods, defaults[:3]) {
+		return defaults
+	}
+	return mods
 }
 
 type VendingItem struct {
 	Name, Color              string
 	Price, Stock, Left, Sold int
 	Pinned                   bool
+	Skipped                  bool `json:",omitempty"`
 }
 
 type VendingShelf [ShelfCount]VendingItem
+
+type VendingSale struct {
+	Name        string
+	Sold, Stock int
+}
+
+type VendingWeek struct {
+	Regular bool
+	Undated bool `json:",omitempty"`
+	Sales   [ShelfCount]VendingSale
+}
+
+func vendingWeek(items VendingShelf, regular bool) VendingWeek {
+	week := VendingWeek{Regular: regular}
+	for j, item := range items {
+		if item.Name != "" && !item.Skipped {
+			week.Sales[j] = VendingSale{Name: item.Name, Sold: item.Sold, Stock: item.Stock}
+		}
+	}
+	return week
+}
 
 // Items contains the actual things for sale. Keep the unmodified lineup
 // for the next restock, never for rewriting a buyer's inventory.
@@ -107,7 +156,7 @@ type VendingMachine struct {
 	Waiting, Maintenance bool
 	Items                VendingShelf
 	ExcludeSales         bool
-	History              []VendingShelf
+	Weeks                []VendingWeek
 	WeeksSinceModifier   int
 	Modifiers            []VendingModifier
 	Modifier             *VendingEffect
@@ -152,8 +201,9 @@ func loadVending(q queryer, guild string) (VendingMachine, error) {
 	err := q.QueryRow(`SELECT state FROM vending_machines WHERE guild_id=?`, guild).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return VendingMachine{
-			Settings: VendingSettings{Day: time.Friday, Hour: 18, Zone: "America/Chicago", Allowance: 1, RegularCap: 1,
-				ReplaceAt: 25, IncreaseAt: 80, Cooldown: 3, AutoModifiers: true},
+			Settings: VendingSettings{Day: time.Friday, Hour: 18, Zone: "America/Chicago", Allowance: 1, RegularCap: 3,
+				Cooldown: 3, AutoModifiers: true},
+			Weeks:   []VendingWeek{},
 			EditKey: "setup", Waiting: true, WeeksSinceModifier: 100, Unspent: 1, Modifiers: starterModifiers(),
 		}, nil
 	}
@@ -164,18 +214,29 @@ func loadVending(q queryer, guild string) (VendingMachine, error) {
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return m, fmt.Errorf("read machine: %w", err)
 	}
-	if m.Modifiers == nil {
-		// Older snapshots stored a Low flag instead of the reviewed quantities.
-		// An intentionally emptied library is [] and must stay empty.
+	if m.Weeks == nil {
+		// Previously only the last two ordinary deliveries were saved.
 		var old struct {
+			History       []VendingShelf
 			Settings      struct{ AllowLow bool }
 			WeeksSinceLow int
 			Low           bool
 			Proposal      *struct{ Low bool }
 		}
 		if err := json.Unmarshal([]byte(raw), &old); err != nil {
-			return m, fmt.Errorf("read legacy vending modifiers: %w", err)
+			return m, fmt.Errorf("read legacy vending machine: %w", err)
 		}
+		m.Weeks = make([]VendingWeek, len(old.History))
+		for j, items := range old.History {
+			m.Weeks[j] = vendingWeek(items, true)
+			// Intervening modifier weeks weren't recorded, so the age is unknown.
+			m.Weeks[j].Undated = true
+		}
+		if m.Modifiers != nil {
+			m.Modifiers = upgradeStarterModifiers(m.Modifiers)
+			return m, nil
+		}
+		// Older snapshots stored a Low flag instead of the reviewed quantities.
 		m.Modifiers = starterModifiers()
 		m.Settings.AutoModifiers = old.Settings.AllowLow
 		m.WeeksSinceModifier = old.WeeksSinceLow
@@ -247,12 +308,12 @@ func (db *DB) BeginRestock(guild string, expected, next, now int64) error {
 	if !m.Configured() || m.Next != expected || expected > now || next <= now {
 		return ErrVendingStale
 	}
-	if !m.Waiting && m.Modifier == nil && !m.ExcludeSales {
-		m.History = append([]VendingShelf{m.Items}, m.History...)
-		if len(m.History) > 2 {
-			m.History = m.History[:2]
-		}
+	// A missed or partial week ages prior offers without recording zero demand.
+	var week VendingWeek
+	if !m.Waiting && !m.Maintenance && !m.ExcludeSales {
+		week = vendingWeek(m.Items, m.Modifier == nil)
 	}
+	m.Weeks = append([]VendingWeek{week}, m.Weeks[:min(len(m.Weeks), vendingHistoryWeeks-1)]...)
 	if !m.Waiting && m.Modifier == nil {
 		m.WeeksSinceModifier++
 	}
@@ -394,7 +455,7 @@ func (db *DB) Vend(q VendingQuote, now time.Time) (Wallet, error) {
 	if q.Name == "" || s.Name != q.Name || s.Price != q.Price || q.Price < 1 {
 		return Wallet{}, ErrVendingStale
 	}
-	if s.Left < 1 {
+	if s.Skipped || s.Left < 1 {
 		return Wallet{}, ErrSoldOut
 	}
 	w, err := getWallet(tx, q.Guild, q.User, m.Unspent)
@@ -460,10 +521,29 @@ func reconcileThings(tx *sql.Tx, guild, key, to string) error {
 		m.ChangeReview("invalidated")
 		changed = true
 	}
+	if changed {
+		m.EditKey = rand.Text()
+	}
+	// Keep the shop totals, but don't revive a wiped name or count a merged
+	// thing twice in the same week.
+	toKey := scoreItemKey(to)
+	for i := range m.Weeks {
+		sales := m.Weeks[i].Sales[:]
+		for j, sale := range sales {
+			if scoreItemKey(sale.Name) != key {
+				continue
+			}
+			if toKey != key && slices.ContainsFunc(sales, func(s VendingSale) bool { return scoreItemKey(s.Name) == toKey }) {
+				sales[j].Name = ""
+			} else {
+				sales[j].Name = to
+			}
+			changed = true
+		}
+	}
 	if !changed {
 		return nil
 	}
-	m.EditKey = rand.Text()
 	return saveVending(tx, guild, m)
 }
 

@@ -18,6 +18,8 @@ func selectShelf(items database.VendingShelf, id, placeholder string) discordgo.
 		name := s.Name
 		if name == "" {
 			name = "Empty"
+		} else if s.Skipped {
+			name = "Skipped · " + name
 		}
 		if len([]rune(name)) > 90 {
 			name = string([]rune(name)[:89]) + "…"
@@ -59,6 +61,7 @@ func settings(st database.VendingMachine) *data {
 	c := st.Settings
 	text := fmt.Sprintf("**Lilly's Pad settings**\n%s %02d:%02d · %s\nWeekly allowance: %s · Regular cap: %s", c.Day, c.Hour, c.Minute, c.Zone, coins(c.Allowance), coins(c.RegularCap))
 	text += "\nAutomatic modifiers: " + automaticStatus(st)
+	text += "\nLilly can rotate one unpinned regular and order 2 to 6 of each thing. An unpinned shelf can skip a delivery."
 	if st.Configured() {
 		text += fmt.Sprintf("\nPanel: <#%s> · Review: <#%s>", c.Channel, c.Admin)
 	}
@@ -380,6 +383,9 @@ func (m *Module) saveLive(guild, key string, j, n int, color string) (*data, err
 	err := m.change(guild, key, func(st *database.VendingMachine) error {
 		if st.Items[j].Left != n {
 			st.ExcludeSales = true
+		}
+		if n > 0 {
+			st.Items[j].Skipped = false
 		}
 		st.Items[j].Left = n
 		st.Items[j].Color = color

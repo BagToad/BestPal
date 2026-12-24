@@ -87,6 +87,64 @@ func TestLegacyLowTideKeepsReviewedQuantitiesAndSettings(t *testing.T) {
 	require.Equal(t, 3, st.Proposal.Items[0].Stock)
 }
 
+func TestVendingUpgradeKeepsPersonalizedAndQueuedPrompts(t *testing.T) {
+	db := newTestDB(t)
+	_, err := db.conn.Exec(`INSERT INTO vending_machines(guild_id,state) VALUES('g', '{
+		"Settings":{"Allowance":1,"RegularCap":1,"ReplaceAt":25,"IncreaseAt":80},
+		"Modifiers":[
+			{"name":"Sticky","prompt":"Some things are sticky this week. Give a few of them suitably sticky names."},
+			{"name":"Factory Seconds","prompt":"An extra button on each shirt."}
+		],
+		"NextModifier":{"name":"Sticky","prompt":"Some things are sticky this week. Give a few of them suitably sticky names."},
+		"History":[[{"Name":"buttons","Stock":5,"Sold":4}]]
+	}')`)
+	require.NoError(t, err)
+	require.NoError(t, db.UpdateVending("g", func(m *VendingMachine) error {
+		require.Equal(t, int64(1), m.Settings.RegularCap)
+		require.Len(t, m.Modifiers, 2)
+		require.Equal(t, stickyPrompt, m.Modifiers[0].Prompt)
+		require.Equal(t, "An extra button on each shirt.", m.Modifiers[1].Prompt)
+		require.NotEqual(t, m.Modifiers[0], *m.NextModifier)
+		m.Modifiers[0] = *m.NextModifier
+		return nil
+	}))
+	m, err := db.Vending("g")
+	require.NoError(t, err)
+	require.Equal(t, *m.NextModifier, m.Modifiers[0], "upgrade should not reapply after an explicit edit")
+	require.Len(t, m.Weeks, 1)
+	require.True(t, m.Weeks[0].Regular)
+	require.Equal(t, VendingSale{Name: "buttons", Stock: 5, Sold: 4}, m.Weeks[0].Sales[0])
+}
+
+func TestVendingWeeksKeepOffersSeparateFromRegularDemand(t *testing.T) {
+	db, _, _ := stockedMachine(t, 4)
+	m, err := db.Vending("g")
+	require.NoError(t, err)
+	next := m.Next
+	for i := range vendingHistoryWeeks + 1 {
+		require.NoError(t, db.UpdateVending("g", func(st *VendingMachine) error {
+			st.Waiting = false
+			st.Modifier = nil
+			st.ExcludeSales = i == vendingHistoryWeeks
+			if i == vendingHistoryWeeks-1 {
+				st.Modifier = &VendingEffect{Name: "Special", Base: st.Items}
+				st.Items[0].Name = "a slightly smaller roll"
+			}
+			return nil
+		}))
+		require.NoError(t, db.BeginRestock("g", next, next+7*86400, next))
+		next += 7 * 86400
+	}
+	m, err = db.Vending("g")
+	require.NoError(t, err)
+	require.Len(t, m.Weeks, vendingHistoryWeeks)
+	require.Empty(t, m.Weeks[0], "a partial week ages the earlier offers without adding sales")
+	require.False(t, m.Weeks[1].Regular)
+	require.Equal(t, "a slightly smaller roll", m.Weeks[1].Sales[0].Name)
+	require.True(t, m.Weeks[2].Regular)
+	require.Equal(t, "Warm cinnamon roll", m.Weeks[2].Sales[0].Name)
+}
+
 func TestVendingRepeatPurchasesAndWeeklyBoundary(t *testing.T) {
 	db, q, now := stockedMachine(t, 5)
 	st, err := db.Vending("g")
@@ -118,7 +176,7 @@ func TestVendingRepeatPurchasesAndWeeklyBoundary(t *testing.T) {
 	st, err = db.Vending("g")
 	require.NoError(t, err)
 	require.True(t, st.Waiting)
-	require.Equal(t, 3, st.History[0][0].Sold)
+	require.Equal(t, 3, st.Weeks[0].Sales[0].Sold)
 	_, err = db.Vend(q, now)
 	require.ErrorIs(t, err, ErrVendingClosed)
 }
@@ -152,6 +210,10 @@ func TestRenameAndWipeRemoveStaleOffersAndShelves(t *testing.T) {
 	db, q, now := stockedMachine(t, 2)
 	_, err := db.Vend(q, now)
 	require.NoError(t, err)
+	require.NoError(t, db.UpdateVending("g", func(st *VendingMachine) error {
+		st.Weeks = []VendingWeek{vendingWeek(st.Items, true)}
+		return nil
+	}))
 	_, err = db.DraftGift(Gift{ID: "gift", GuildID: "g", ChannelID: "shop", Sender: "a", Recipient: "b", Name: q.Name, Count: 1}, now)
 	require.NoError(t, err)
 	_, _, err = db.RenameScoreItem("g", q.Name, "snack")
@@ -164,12 +226,14 @@ func TestRenameAndWipeRemoveStaleOffersAndShelves(t *testing.T) {
 	st, err := db.Vending("g")
 	require.NoError(t, err)
 	require.Equal(t, "snack", st.Items[0].Name)
+	require.Equal(t, "snack", st.Weeks[0].Sales[0].Name)
 	_, err = db.WipeScoreItem("g", "Snack")
 	require.NoError(t, err)
 	st, err = db.Vending("g")
 	require.NoError(t, err)
 	require.Empty(t, st.Items[0].Name)
 	require.Zero(t, st.Items[0].Left)
+	require.Empty(t, st.Weeks[0].Sales[0].Name)
 }
 
 func TestModerationAlsoUpdatesTheNormalShelfDuringAModifier(t *testing.T) {

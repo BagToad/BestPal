@@ -253,6 +253,28 @@ func (db *DB) GetScoreItemTotals(guildID string) ([]ScoreItem, error) {
 
 // GetScoreItemTotalsInCollection is GetScoreItemTotals for a named collection.
 func (db *DB) GetScoreItemTotalsInCollection(guildID, collection string) ([]ScoreItem, error) {
+	stats, err := db.scoreItemStats(guildID, collection)
+	if err != nil {
+		return nil, err
+	}
+	var totals []ScoreItem
+	for _, item := range stats {
+		totals = append(totals, item.ScoreItem)
+	}
+	return totals, nil
+}
+
+type ScoreItemStats struct {
+	ScoreItem
+	Holders, WithMultiple int
+}
+
+// GetScoreItemCirculation aggregates general things without reading member identities.
+func (db *DB) GetScoreItemCirculation(guildID string) ([]ScoreItemStats, error) {
+	return db.scoreItemStats(guildID, "")
+}
+
+func (db *DB) scoreItemStats(guildID, collection string) ([]ScoreItemStats, error) {
 	rows, err := db.conn.Query(`
 		SELECT name, name_key, count FROM score_items
 		WHERE guild_id = ? AND collection_key = ?
@@ -263,7 +285,7 @@ func (db *DB) GetScoreItemTotalsInCollection(guildID, collection string) ([]Scor
 	}
 	defer func() { _ = rows.Close() }()
 
-	var totals []ScoreItem
+	var totals []ScoreItemStats
 	index := map[string]int{}
 	for rows.Next() {
 		var name, key string
@@ -273,9 +295,13 @@ func (db *DB) GetScoreItemTotalsInCollection(guildID, collection string) ([]Scor
 		}
 		i, ok := index[key]
 		if !ok {
-			index[key] = len(totals)
-			totals = append(totals, ScoreItem{Name: name, Count: count})
-			continue
+			i = len(totals)
+			index[key] = i
+			totals = append(totals, ScoreItemStats{ScoreItem: ScoreItem{Name: name}})
+		}
+		totals[i].Holders++
+		if count > 1 {
+			totals[i].WithMultiple++
 		}
 		if totals[i].Count > math.MaxInt64-count {
 			totals[i].Count = math.MaxInt64

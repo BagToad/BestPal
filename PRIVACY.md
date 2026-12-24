@@ -1,6 +1,6 @@
 # BestPal Privacy Policy
 
-Last updated: December 23, 2026
+Last updated: December 24, 2026
 
 BestPal is a community bot operated for the r/GamerPals Discord server. This
 policy explains what Discord data BestPal processes, why it is used, how long
@@ -34,7 +34,9 @@ Discord data is used only to operate GamerPals community features, including:
   mentions it.
 - Weekly and administrator-requested proposals for Lilly's Pad. These use
   general thing names, aggregate sales, stock and eligible moderator-written
-  modifier prompts, not individual balances.
+  modifier prompts. For each thing, Lilly sees the total copies held, the
+  number of holders and how many hold more than one. The report does not
+  include individual holdings, buyer identities or wallet balances.
   Chat suggestions are off by default. After notifying members, an
   administrator can select up to five public text channels for ideas.
   Each new proposal from Lilly samples up to 500 messages per selected
@@ -61,8 +63,9 @@ Discord data is used only to operate GamerPals community features, including:
 - Application log files, when enabled, are deleted after three days.
 - Gift offers expire after ten minutes. Completed or expired offers are
   removed after the Discord message is updated. Vending stores wallet
-  balances, approved stock, recent sales totals and the pending proposal,
-  including message counts, not the sampled chats. Modifier prompts stay
+  balances, approved stock, up to eight scheduled weeks of per-thing
+  stock and sales totals, and the pending proposal, including message
+  counts, not the sampled chats. Modifier prompts stay
   until edited or deleted. A queued copy stays until replaced or approved.
   Purchase and wallet adjustment history is pruned at weekly rollover
   after 90 days. Bonus reasons are also posted to the admin channel.

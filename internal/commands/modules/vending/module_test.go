@@ -103,7 +103,7 @@ func TestClosedUntilApprovalAndMaintenanceAreBothCleared(t *testing.T) {
 	require.Len(t, balance.Embeds, 1)
 	require.Len(t, balance.Files, 1)
 	require.Equal(t, &discordgo.MessageEmbedAuthor{
-		Name: "1 coin", IconURL: "attachment://" + balance.Files[0].Name,
+		Name: "2 coins", IconURL: "attachment://" + balance.Files[0].Name,
 	}, balance.Embeds[0].Author)
 	_, err = png.Decode(balance.Files[0].Reader)
 	require.NoError(t, err)
@@ -257,25 +257,33 @@ func TestSetupUsesDiscordModalAndPrivateReview(t *testing.T) {
 	require.Contains(t, strings.Join(calls, ","), "/channels/2/messages/4")
 }
 
+func orderRows(r report) []map[string]any {
+	rows := make([]map[string]any, len(codes))
+	for j, s := range r.Shelves {
+		rows[j] = map[string]any{"code": s.Code, "name": s.Name, "stock": s.Stock, "price": s.Price, "reason": "This week's order."}
+	}
+	return rows
+}
+
 func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	m := testMachine(t)
 	st, err := m.db.Vending("1")
 	require.NoError(t, err)
 	st.Items[0].Pinned = true
-	st.Items[1].Sold = 4
-	st.History = []database.VendingShelf{st.Items, st.Items}
-	report := stockReport(st, starters)
+	week := database.VendingWeek{Regular: true}
+	week.Sales[1] = database.VendingSale{Name: st.Items[1].Name, Stock: 4, Sold: 4}
+	st.Weeks = []database.VendingWeek{week, week}
+	report := stockReport(st, nil)
 	require.NotEmpty(t, report.Modifiers)
 	require.False(t, report.Shelves[0].Replace)
-	require.Equal(t, 6, report.Shelves[1].IncreaseTo)
-	rows := make([]map[string]any, len(codes))
-	for j, s := range st.Items {
-		rows[j] = map[string]any{"code": codes[j], "name": s.Name, "stock": 4, "price": 1, "reason": "Keep it."}
-	}
+	require.True(t, report.Shelves[1].Replace)
+	require.Equal(t, []string{"4/4", "4/4"}, report.Shelves[1].Sales)
+	rows := orderRows(report)
 	rows[1]["price"] = 2
 	rows[1]["stock"] = 6
 	rows[1]["weekly"] = map[string]any{"name": st.Items[1].Name, "price": 2, "stock": 3}
 	rows[2]["name"] = "a headset that only works in the lobby"
+	rows[2]["stock"] = 2
 	rows[2]["evidence"] = []int{1, 2}
 	raw := func() string {
 		b, err := json.Marshal(map[string]any{"modifier": report.Modifiers[0].Name, "shelves": rows})
@@ -284,6 +292,9 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	}
 	_, err = parseProposal(raw(), st, report)
 	require.Error(t, err)
+	report.RecentChat = []string{"the lobby ate my microphone", "the lobby ate my microphone"}
+	_, err = parseProposal(raw(), st, report)
+	require.ErrorContains(t, err, "missing evidence")
 	report.RecentChat = []string{"sound went out in the lobby", "the lobby ate my microphone"}
 	p, err := parseProposal(raw(), st, report)
 	require.NoError(t, err)
@@ -291,6 +302,12 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	require.Equal(t, 6, p.Modifier.Base[1].Stock)
 	require.Equal(t, 1, st.Items[1].Price)
 	require.Equal(t, 2, p.Items[1].Price)
+	require.Equal(t, 2, p.Items[2].Stock)
+	rows[1]["name"] = "ducks on parade"
+	rows[1]["evidence"] = []int{1, 2}
+	_, err = parseProposal(raw(), st, report)
+	require.ErrorContains(t, err, "too many new things")
+	rows[1]["name"] = starters[1]
 	rows[0]["name"] = "aura"
 	_, err = parseProposal(raw(), st, report)
 	require.Error(t, err)
@@ -314,6 +331,155 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	}
 	_, err = m.buildProposal(context.Background(), "1", st)
 	require.NoError(t, err)
+}
+
+func TestProposalUsesAllGeneralThingsAndRotatesASellout(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	for i := range 201 {
+		_, err = m.db.GiveScoreItem("1", "buyer", fmt.Sprintf("button %d", i), 1)
+		require.NoError(t, err)
+	}
+	for _, name := range []string{"Zipper", "zipper"} {
+		_, err = m.db.GiveScoreItem("1", "buyer", name, 1)
+		require.NoError(t, err)
+	}
+	_, err = m.db.GiveScoreItem("1", "another", "zipper", 1)
+	require.NoError(t, err)
+	_, err = m.db.GiveScoreItem("1", "buyer", "@not for sale", 1)
+	require.NoError(t, err)
+	_, err = m.db.GiveScoreItemInCollection("1", "buyer", "event", "seasonal", 1)
+	require.NoError(t, err)
+	week := database.VendingWeek{Regular: true}
+	week.Sales[1] = database.VendingSale{Name: st.Items[1].Name, Stock: 4, Sold: 4}
+	week.Sales[3] = database.VendingSale{Name: "zipper", Stock: 3, Sold: 1}
+	special := database.VendingWeek{}
+	special.Sales[0] = database.VendingSale{Name: "ZIPPER", Stock: 2, Sold: 2}
+	st.Weeks = []database.VendingWeek{{}, special, week, week}
+	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
+		got, err := tools[0].Handler(copilot.ToolInvocation{ToolName: "stock_report", Arguments: map[string]any{}})
+		require.NoError(t, err)
+		var r report
+		require.NoError(t, json.Unmarshal([]byte(got.TextResultForLLM), &r))
+		require.Len(t, r.Names, 202)
+		require.Len(t, r.Circulation, 202)
+		require.Contains(t, r.Names, "Zipper")
+		require.NotContains(t, got.TextResultForLLM, "@not for sale")
+		require.NotContains(t, got.TextResultForLLM, "seasonal")
+		require.NotContains(t, got.TextResultForLLM, "buyer")
+		require.Equal(t, &circulation{Copies: 3, Holders: 2, WithMultiple: 1, Fridays: 3, WeeksAgo: 2, LastSale: "2/2"}, r.Circulation["Zipper"])
+		require.Equal(t, []string{"5/7", "5/7"}, r.Totals)
+		require.Equal(t, []string{"4/4", "4/4"}, r.Shelves[1].Sales)
+		rows := orderRows(r)
+		rows[1]["name"], rows[1]["stock"] = "zipper", 3
+		rows[2]["stock"], rows[3]["stock"] = 2, 5
+		b, err := json.Marshal(map[string]any{"shelves": rows})
+		return string(b), err
+	}
+	p, err := m.buildProposal(t.Context(), "1", st)
+	require.NoError(t, err)
+	require.Equal(t, "Zipper", p.Items[1].Name)
+	require.Equal(t, 3, p.Items[1].Stock)
+	require.Equal(t, 2, p.Items[2].Stock)
+	require.Equal(t, 5, p.Items[3].Stock)
+}
+
+func TestSkippedShelfKeepsItsRegularWithoutRecordingDemand(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	r := stockReport(st, nil)
+	rows := orderRows(r)
+	rows[1]["empty"] = true
+	b, err := json.Marshal(map[string]any{"shelves": rows})
+	require.NoError(t, err)
+	p, err := parseProposal(string(b), st, r)
+	require.NoError(t, err)
+	require.Nil(t, p.Modifier)
+	require.NoError(t, m.db.UpdateVending("1", func(cur *database.VendingMachine) error {
+		cur.Proposal = p
+		cur.Waiting = true
+		return nil
+	}))
+	admin := component("9", "", true)
+	edit := func(n string) *data {
+		current, err := m.db.Vending("1")
+		require.NoError(t, err)
+		out, err := m.submitShelf(admin, current, "save-draft", current.ReviewKey+":A2", answers{
+			"name": {st.Items[1].Name}, "stock": {n}, "price": {"1"}, "colour": {st.Items[1].Color},
+		})
+		require.NoError(t, err)
+		return out
+	}
+	require.Contains(t, edit("3").Embeds[0].Description, "23 units")
+	card := edit("0").Embeds[0]
+	require.Contains(t, card.Description, "Skipped this week")
+	require.Contains(t, card.Description, "20 units")
+	require.NoError(t, m.db.UpdateVending("1", func(cur *database.VendingMachine) error {
+		return approve(cur, "9", friday, false)
+	}))
+	live, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.True(t, live.Items[1].Skipped)
+	require.Zero(t, live.Items[1].Left)
+	require.Equal(t, st.Items[1].Stock, live.Items[1].Stock)
+	panel, err := panelMessage(live, friday)
+	require.NoError(t, err)
+	menu := panel.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+	require.Len(t, menu.Options, 5)
+	for _, option := range menu.Options {
+		require.NotEqual(t, "A2", option.Value)
+	}
+	_, err = m.db.Vend(database.VendingQuote{Guild: "1", ID: "order", User: "7", Key: live.SaleKey, Panel: live.Panel.ID,
+		Name: live.Items[1].Name, Price: 1, Slot: 1, Expires: friday.Unix() + 60}, friday)
+	require.ErrorIs(t, err, database.ErrSoldOut)
+	require.NoError(t, m.db.BeginRestock("1", live.Next, live.Next+7*86400, live.Next))
+	next, err := m.db.Vending("1")
+	require.NoError(t, err)
+	report := stockReport(next, nil)
+	require.Equal(t, []string{"0/20"}, report.Totals)
+	require.Empty(t, report.Shelves[1].Sales)
+	require.Equal(t, st.Items[1], fill(starter(next))[1])
+}
+
+func TestSkippedShelfBoundaries(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	st.Items[0].Pinned = true
+	r := stockReport(st, nil)
+	rows := orderRows(r)
+	submit := func() (*database.VendingProposal, error) {
+		b, err := json.Marshal(map[string]any{"modifier": "Supply chain issues", "shelves": rows})
+		require.NoError(t, err)
+		return parseProposal(string(b), st, r)
+	}
+	rows[1]["empty"] = true
+	p, err := submit()
+	require.NoError(t, err, "a missed delivery can be the entire modifier")
+	require.True(t, p.Items[1].Skipped)
+	require.False(t, p.Modifier.Base[1].Skipped)
+	for key, value := range map[string]any{
+		"name": "another thing", "stock": 3, "price": 2, "reason": "", "weekly": map[string]any{"name": "box", "price": 1, "stock": 2},
+	} {
+		rows = orderRows(r)
+		rows[1]["empty"] = true
+		rows[1][key] = value
+		_, err = submit()
+		require.Error(t, err, key)
+	}
+	rows = orderRows(r)
+	rows[0]["empty"] = true
+	_, err = submit()
+	require.ErrorContains(t, err, "unpinned")
+	rows = orderRows(r)
+	rows[1]["empty"] = true
+	for _, row := range rows[2:] {
+		row["price"] = 2
+	}
+	_, err = submit()
+	require.ErrorContains(t, err, "at least two")
 }
 
 func TestChatRedactionDropsLinksAndMentions(t *testing.T) {

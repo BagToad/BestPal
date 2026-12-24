@@ -72,8 +72,7 @@ func settingsForm(st database.VendingMachine, action string) *data {
 		return form(id, "Weekly coin rules", field("allowance", "Coins added each week", c.Allowance, 6),
 			field("cap", "Maximum regular coins held", c.RegularCap, 6), enabled("bonuses", "Moderator bonuses", c.Bonuses))
 	case "rules":
-		return form(id, "Restock rules", field("replace", "Consider replacing at or below (%)", c.ReplaceAt, 3),
-			field("increase", "Consider adding stock at or above (%)", c.IncreaseAt, 3),
+		return form(id, "Restock rules",
 			enabled("automatic", "Automatic modifiers", c.AutoModifiers),
 			field("cooldown", "Weeks between automatic modifiers", c.Cooldown, 2))
 	}
@@ -89,6 +88,12 @@ func shelfForm(st database.VendingMachine, j int, draft bool) *data {
 		stock := "Normal stock (2 to 6)"
 		if st.Proposal.Modifier != nil {
 			stock = "Stock this week (2 to 6)"
+		}
+		if regular := normalShelf(st)[j]; regular.Name != "" && !regular.Pinned {
+			stock = "Stock (2 to 6, or 0 to skip this delivery)"
+		}
+		if s.Skipped {
+			s.Stock = 0
 		}
 		return form(id, "Next restock · "+codes[j], field("name", "Thing", s.Name, 100),
 			field("price", "Price at restock (1 to 3 coins)", s.Price, 1), field("stock", stock, s.Stock, 1),
@@ -213,15 +218,13 @@ func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachi
 		c.Allowance, c.RegularCap, c.Bonuses = allowance, capacity, v.one("bonuses") == "On"
 		details = fmt.Sprintf("Weekly allowance: %s\nRegular cap: %s\nModerator bonuses: %s\nExisting coins are unchanged until the next weekly top-up.", coins(allowance), coins(capacity), v.one("bonuses"))
 	case "save-rules":
-		replace, a := v.number("replace", 100)
-		increase, b := v.number("increase", 100)
 		cooldown, valid := v.number("cooldown", 52)
-		if !a || !b || !valid || replace >= increase || !onOff(v.one("automatic")) {
-			return message("Use percentages from 0 to 100, replacement below increase, and a cooldown of 0 to 52 weeks."), nil
+		if !valid || !onOff(v.one("automatic")) {
+			return message("Choose On or Off and a cooldown of 0 to 52 weeks."), nil
 		}
-		c.ReplaceAt, c.IncreaseAt, c.Cooldown = int(replace), int(increase), int(cooldown)
+		c.Cooldown = int(cooldown)
 		c.AutoModifiers = v.one("automatic") == "On"
-		details = fmt.Sprintf("Replace at or below %d%%. Increase at or above %d%%.\nAutomatic modifiers: %s. Cooldown: %d weeks.\nManual choices in Next delivery still apply.", replace, increase, v.one("automatic"), cooldown)
+		details = fmt.Sprintf("Automatic modifiers: %s. Cooldown: %d weeks.\nManual choices in Next delivery still apply.", v.one("automatic"), cooldown)
 	default:
 		return nil, database.ErrVendingStale
 	}
@@ -298,6 +301,9 @@ func (m *Module) submitShelf(i *discordgo.InteractionCreate, st database.Vending
 		}
 		before := st.Items[j]
 		st.Items[j].Left, st.Items[j].Color = int(n), color
+		if n > 0 {
+			st.Items[j].Skipped = false
+		}
 		img, err := render(st.Items, st.Closed(m.now()))
 		if err != nil {
 			return nil, err
@@ -310,13 +316,30 @@ func (m *Module) submitShelf(i *discordgo.InteractionCreate, st database.Vending
 		return nil, database.ErrVendingStale
 	}
 	price, valid := v.number("price", 3)
-	if !valid || price < 1 || n < 2 {
+	if !valid || price < 1 || n == 1 {
 		return message("Use 1 to 3 coins and 2 to 6 units."), nil
 	}
 	p := *st.Proposal
 	item := &p.Items[j]
 	item.Name = database.NormalizeScoreItemName(v.one("name"))
 	item.Stock, item.Price, item.Color = int(n), int(price), color
+	item.Skipped = false
+	if n == 0 {
+		regular := normalShelf(st)[j]
+		if regular.Name == "" || regular.Pinned {
+			return message("Only an existing, unpinned thing can skip a delivery."), nil
+		}
+		if item.Name != regular.Name || item.Price != regular.Price {
+			return message(fmt.Sprintf("To skip %s, keep **%s** at %s.", code, clean(regular.Name), coins(int64(regular.Price)))), nil
+		}
+		item.Stock = regular.Stock
+		if p.Modifier != nil {
+			effect := *p.Modifier
+			effect.Base[j] = *item
+			p.Modifier = &effect
+		}
+		item.Skipped = true
+	}
 	p.Reasons[j] = "Edited by an admin."
 	if err := validate(p, st.Settings); err != nil {
 		return message(err.Error() + "."), nil

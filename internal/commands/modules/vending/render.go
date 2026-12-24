@@ -61,7 +61,7 @@ func render(items database.VendingShelf, closed bool) ([]byte, error) {
 	draw.Draw(img, img.Bounds(), a.cabinet, image.Pt(0, layer*236), draw.Src)
 	total := 0
 	for i, item := range items {
-		if item.Name == "" {
+		if item.Name == "" || item.Skipped {
 			continue
 		}
 		y := i * 21

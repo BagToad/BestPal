@@ -40,15 +40,28 @@ CREATE INDEX IF NOT EXISTS idx_vending_history ON vending_ledger(guild_id,user_i
 const ShelfCount = 6
 
 type VendingSettings struct {
-	Channel, Admin                         string
-	Ideas                                  []string
-	Day                                    time.Weekday
-	Hour, Minute                           int
-	Zone                                   string
-	Allowance, RegularCap                  int64
-	Bonuses                                bool
-	ReplaceAt, IncreaseAt, LowAt, Cooldown int
-	AllowLow                               bool
+	Channel, Admin                  string
+	Ideas                           []string
+	Day                             time.Weekday
+	Hour, Minute                    int
+	Zone                            string
+	Allowance, RegularCap           int64
+	Bonuses                         bool
+	ReplaceAt, IncreaseAt, Cooldown int
+	AutoModifiers                   bool
+}
+
+type VendingModifier struct {
+	Name   string `json:"name"`
+	Prompt string `json:"prompt"`
+}
+
+func starterModifiers() []VendingModifier {
+	return []VendingModifier{
+		{Name: "Low Tide", Prompt: "Halve the usual stock on each shelf, rounding up. Leave at least two of each thing."},
+		{Name: "Sticky", Prompt: "Some things are sticky this week. Give a few of them suitably sticky names."},
+		{Name: "Factory Seconds", Prompt: "A few things arrived with very specific, harmless defects. Put the defect in the name and sell those things for one coin."},
+	}
 }
 
 type VendingItem struct {
@@ -59,11 +72,26 @@ type VendingItem struct {
 
 type VendingShelf [ShelfCount]VendingItem
 
+// Items contains the actual things for sale. Keep the unmodified lineup
+// for the next restock, never for rewriting a buyer's inventory.
+type VendingEffect struct {
+	Name string
+	Base VendingShelf
+}
+
+type VendingIdeaCount struct {
+	Channel     string
+	Messages    int
+	Unavailable bool
+}
+
 type VendingProposal struct {
-	Items   VendingShelf
-	Reasons [ShelfCount]string
-	Low     bool
-	Manual  bool
+	Items         VendingShelf
+	Reasons       [ShelfCount]string
+	Modifier      *VendingEffect
+	Manual        bool
+	Ideas         []VendingIdeaCount
+	DistinctIdeas int
 }
 
 type VendingMessage struct {
@@ -75,19 +103,24 @@ type VendingMachine struct {
 	Settings      VendingSettings
 	Next, LastPay int64
 	// Starting coins for members who have not yet made a purchase or adjustment.
-	Unspent                  int64
-	Waiting, Maintenance     bool
-	Items                    VendingShelf
-	Low, ExcludeSales        bool
-	History                  []VendingShelf
-	WeeksSinceLow            int
+	Unspent              int64
+	Waiting, Maintenance bool
+	Items                VendingShelf
+	ExcludeSales         bool
+	History              []VendingShelf
+	WeeksSinceModifier   int
+	Modifiers            []VendingModifier
+	Modifier             *VendingEffect
+	// nil follows the automatic setting, an empty choice skips one delivery,
+	// and a saved prompt is a one-shot snapshot of the admin's selection.
+	NextModifier             *VendingModifier
 	Proposal                 *VendingProposal
 	ReviewStatus, ReviewedBy string
 	BuildingSince            int64
 	// Separate tokens let a sale invalidate a stock editor without invalidating
 	// other shoppers' quotes or a pending approval.
-	SaleKey, EditKey, ReviewKey string
-	Panel, Review               VendingMessage
+	SaleKey, EditKey, ReviewKey, ModifierKey string
+	Panel, Review                            VendingMessage
 }
 
 func (m VendingMachine) Configured() bool {
@@ -106,6 +139,11 @@ func (m *VendingMachine) InvalidateQuotes() {
 func (m *VendingMachine) ChangeReview(status string) {
 	m.ReviewStatus = status
 	m.ReviewKey = rand.Text()
+	if status == "building" || status == "due" {
+		// Keep the last delivery's message. Post the next one when it is ready.
+		m.Review = VendingMessage{}
+		return
+	}
 	m.Review.Dirty = true
 }
 
@@ -115,8 +153,8 @@ func loadVending(q queryer, guild string) (VendingMachine, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return VendingMachine{
 			Settings: VendingSettings{Day: time.Friday, Hour: 18, Zone: "America/Chicago", Allowance: 1, RegularCap: 1,
-				ReplaceAt: 25, IncreaseAt: 80, LowAt: 50, Cooldown: 3, AllowLow: true},
-			EditKey: "setup", Waiting: true, WeeksSinceLow: 100, Unspent: 1,
+				ReplaceAt: 25, IncreaseAt: 80, Cooldown: 3, AutoModifiers: true},
+			EditKey: "setup", Waiting: true, WeeksSinceModifier: 100, Unspent: 1, Modifiers: starterModifiers(),
 		}, nil
 	}
 	if err != nil {
@@ -125,6 +163,31 @@ func loadVending(q queryer, guild string) (VendingMachine, error) {
 	var m VendingMachine
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return m, fmt.Errorf("read machine: %w", err)
+	}
+	if m.Modifiers == nil {
+		// Older snapshots stored a Low flag instead of the reviewed quantities.
+		// An intentionally emptied library is [] and must stay empty.
+		var old struct {
+			Settings      struct{ AllowLow bool }
+			WeeksSinceLow int
+			Low           bool
+			Proposal      *struct{ Low bool }
+		}
+		if err := json.Unmarshal([]byte(raw), &old); err != nil {
+			return m, fmt.Errorf("read legacy vending modifiers: %w", err)
+		}
+		m.Modifiers = starterModifiers()
+		m.Settings.AutoModifiers = old.Settings.AllowLow
+		m.WeeksSinceModifier = old.WeeksSinceLow
+		if old.Low {
+			m.Modifier = &VendingEffect{Name: "Low Tide", Base: m.Items}
+		}
+		if old.Proposal != nil && old.Proposal.Low {
+			m.Proposal.Modifier = &VendingEffect{Name: "Low Tide", Base: m.Proposal.Items}
+			for j, item := range m.Proposal.Items {
+				m.Proposal.Items[j].Stock = max(2, (item.Stock+1)/2)
+			}
+		}
 	}
 	return m, nil
 }
@@ -184,19 +247,14 @@ func (db *DB) BeginRestock(guild string, expected, next, now int64) error {
 	if !m.Configured() || m.Next != expected || expected > now || next <= now {
 		return ErrVendingStale
 	}
-	if !m.Waiting && !m.Low && !m.ExcludeSales {
+	if !m.Waiting && m.Modifier == nil && !m.ExcludeSales {
 		m.History = append([]VendingShelf{m.Items}, m.History...)
 		if len(m.History) > 2 {
 			m.History = m.History[:2]
 		}
 	}
-	if !m.Waiting && !m.Low {
-		m.WeeksSinceLow++
-	}
-	// A new scheduled delivery gets a fresh admin message. Leave the result
-	// of the previous delivery in the channel as a record.
-	if m.ReviewStatus == "approved" {
-		m.Review = VendingMessage{}
+	if !m.Waiting && m.Modifier == nil {
+		m.WeeksSinceModifier++
 	}
 	m.LastPay, m.Next = expected, next
 	m.Unspent = min(m.Settings.RegularCap, m.Unspent+m.Settings.Allowance)
@@ -381,29 +439,19 @@ func reconcileThings(tx *sql.Tx, guild, key, to string) error {
 	if err != nil || !m.Configured() {
 		return err
 	}
-	changed := false
-	for j, s := range m.Items {
-		if scoreItemKey(s.Name) != key {
-			continue
-		}
-		for k, t := range m.Items {
-			if k != j && scoreItemKey(t.Name) == scoreItemKey(to) {
-				to = ""
-			}
-		}
-		if to == "" {
-			m.Items[j] = VendingItem{Color: s.Color}
-		} else {
-			m.Items[j].Name = to
-		}
+	changed := renameShelfItem(&m.Items, key, to)
+	if m.Modifier != nil && renameShelfItem(&m.Modifier.Base, key, to) {
+		changed = true
+	}
+	if changed {
 		m.ExcludeSales = true
 		m.InvalidateQuotes()
-		changed = true
 	}
 	affected := false
 	if m.Proposal != nil {
-		for _, slot := range m.Proposal.Items {
-			affected = affected || scoreItemKey(slot.Name) == key
+		affected = shelfContains(m.Proposal.Items, key)
+		if m.Proposal.Modifier != nil {
+			affected = affected || shelfContains(m.Proposal.Modifier.Base, key)
 		}
 	}
 	if (m.Proposal != nil && (affected || changed)) || m.BuildingSince != 0 {
@@ -417,4 +465,28 @@ func reconcileThings(tx *sql.Tx, guild, key, to string) error {
 	}
 	m.EditKey = rand.Text()
 	return saveVending(tx, guild, m)
+}
+
+func shelfContains(items VendingShelf, key string) bool {
+	for _, item := range items {
+		if scoreItemKey(item.Name) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func renameShelfItem(items *VendingShelf, key, to string) bool {
+	for j, item := range items {
+		if scoreItemKey(item.Name) != key {
+			continue
+		}
+		if to == "" || scoreItemKey(to) != key && shelfContains(*items, scoreItemKey(to)) {
+			items[j] = VendingItem{Color: item.Color}
+		} else {
+			items[j].Name = to
+		}
+		return true
+	}
+	return false
 }

@@ -60,6 +60,33 @@ func TestLastUnitHasOneWinner(t *testing.T) {
 	require.Equal(t, []ScoreItem{{Name: q.Name, Count: 1}}, totals)
 }
 
+func TestLegacyLowTideKeepsReviewedQuantitiesAndSettings(t *testing.T) {
+	db := newTestDB(t)
+	_, err := db.conn.Exec(`INSERT INTO vending_machines(guild_id,state) VALUES('g', '{
+		"Settings":{"AllowLow":false}, "WeeksSinceLow":2,
+		"Low":true, "Items":[{"Name":"ducks","Stock":5,"Left":1,"Sold":2}],
+		"Proposal":{"Low":true,"Items":[{"Name":"ducks","Stock":5}]}
+	}')`)
+	require.NoError(t, err)
+	st, err := db.Vending("g")
+	require.NoError(t, err)
+	require.False(t, st.Settings.AutoModifiers)
+	require.Equal(t, 2, st.WeeksSinceModifier)
+	require.NotEmpty(t, st.Modifiers)
+	require.Equal(t, 1, st.Items[0].Left)
+	require.Equal(t, 5, st.Modifier.Base[0].Stock)
+	require.Equal(t, 5, st.Proposal.Modifier.Base[0].Stock)
+	require.Equal(t, 3, st.Proposal.Items[0].Stock)
+	require.NoError(t, db.UpdateVending("g", func(cur *VendingMachine) error {
+		cur.Modifiers = []VendingModifier{}
+		return nil
+	}))
+	st, err = db.Vending("g")
+	require.NoError(t, err)
+	require.Empty(t, st.Modifiers, "deleted prompts must not return")
+	require.Equal(t, 3, st.Proposal.Items[0].Stock)
+}
+
 func TestVendingRepeatPurchasesAndWeeklyBoundary(t *testing.T) {
 	db, q, now := stockedMachine(t, 5)
 	st, err := db.Vending("g")
@@ -143,6 +170,28 @@ func TestRenameAndWipeRemoveStaleOffersAndShelves(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, st.Items[0].Name)
 	require.Zero(t, st.Items[0].Left)
+}
+
+func TestModerationAlsoUpdatesTheNormalShelfDuringAModifier(t *testing.T) {
+	db, q, _ := stockedMachine(t, 4)
+	_, err := db.GiveScoreItem("g", "a", q.Name, 1)
+	require.NoError(t, err)
+	require.NoError(t, db.UpdateVending("g", func(st *VendingMachine) error {
+		st.Modifier = &VendingEffect{Name: "Sticky", Base: st.Items}
+		st.Items[0].Name = "sticky roll"
+		return nil
+	}))
+	_, _, err = db.RenameScoreItem("g", q.Name, "bun")
+	require.NoError(t, err)
+	st, err := db.Vending("g")
+	require.NoError(t, err)
+	require.Equal(t, "sticky roll", st.Items[0].Name)
+	require.Equal(t, "bun", st.Modifier.Base[0].Name)
+	_, err = db.WipeScoreItem("g", "bun")
+	require.NoError(t, err)
+	st, err = db.Vending("g")
+	require.NoError(t, err)
+	require.Empty(t, st.Modifier.Base[0].Name, "a wiped thing must not come back after the modifier")
 }
 
 func TestGiftRequiresOwnedGeneralItemsAndConsent(t *testing.T) {

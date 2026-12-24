@@ -110,7 +110,10 @@ func TestClosedUntilApprovalAndMaintenanceAreBothCleared(t *testing.T) {
 	click(firstButton(click("maintenance:" + st.EditKey)))
 	click("manual:" + get().ReviewKey)
 	oldKey := get().ReviewKey
-	click("modifier:" + oldKey)
+	_, err = m.submitShelf(component("9", "", true), get(), "save-draft", oldKey+":A1", answers{
+		"name": {starters[0]}, "price": {"1"}, "stock": {"3"}, "colour": {"Coral"},
+	})
+	require.NoError(t, err)
 	require.Contains(t, click("approve:"+oldKey).Content, "proposal changed")
 	require.True(t, get().Waiting)
 	key := get().ReviewKey
@@ -120,11 +123,11 @@ func TestClosedUntilApprovalAndMaintenanceAreBothCleared(t *testing.T) {
 	click("approve:" + key)
 	require.False(t, get().Waiting)
 	require.True(t, get().Maintenance)
-	require.Equal(t, 12, quantity(get().Items))
+	require.Equal(t, 23, quantity(get().Items))
 	click(firstButton(click("maintenance:" + get().EditKey)))
 	require.False(t, get().Closed(m.now()))
 	require.Contains(t, click("approve:"+key).Content, "proposal changed")
-	require.Equal(t, 12, quantity(get().Items))
+	require.Equal(t, 23, quantity(get().Items))
 	old, err := dispatch(m, component("7", "pick:"+initial.SaleKey, false, "A2"))
 	require.Nil(t, old)
 	require.ErrorIs(t, err, database.ErrVendingStale)
@@ -262,7 +265,7 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	st.Items[1].Sold = 4
 	st.History = []database.VendingShelf{st.Items, st.Items}
 	report := stockReport(st, starters)
-	require.True(t, report.Low)
+	require.NotEmpty(t, report.Modifiers)
 	require.False(t, report.Shelves[0].Replace)
 	require.Equal(t, 6, report.Shelves[1].IncreaseTo)
 	rows := make([]map[string]any, len(codes))
@@ -271,37 +274,42 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	}
 	rows[1]["price"] = 2
 	rows[1]["stock"] = 6
+	rows[1]["weekly"] = map[string]any{"name": st.Items[1].Name, "price": 2, "stock": 3}
 	rows[2]["name"] = "a headset that only works in the lobby"
 	rows[2]["evidence"] = []int{1, 2}
 	raw := func() string {
-		b, err := json.Marshal(map[string]any{"low_tide": true, "shelves": rows})
+		b, err := json.Marshal(map[string]any{"modifier": report.Modifiers[0].Name, "shelves": rows})
 		require.NoError(t, err)
 		return string(b)
 	}
-	evidence := []string{"sound went out in the lobby", "the lobby ate my microphone"}
-	_, err = parseProposal(raw(), st, report, nil)
+	_, err = parseProposal(raw(), st, report)
 	require.Error(t, err)
-	p, err := parseProposal(raw(), st, report, evidence)
+	report.RecentChat = []string{"sound went out in the lobby", "the lobby ate my microphone"}
+	p, err := parseProposal(raw(), st, report)
 	require.NoError(t, err)
 	require.Equal(t, 3, fill(*p)[1].Left)
+	require.Equal(t, 6, p.Modifier.Base[1].Stock)
 	require.Equal(t, 1, st.Items[1].Price)
 	require.Equal(t, 2, p.Items[1].Price)
 	rows[0]["name"] = "aura"
-	_, err = parseProposal(raw(), st, report, evidence)
+	_, err = parseProposal(raw(), st, report)
 	require.Error(t, err)
 	rows[0]["name"] = starters[0]
+	rows[0]["weekly"] = map[string]any{"name": "sticky roll", "price": 1, "stock": 4}
+	_, err = parseProposal(raw(), st, report)
+	require.Error(t, err, "a modifier cannot rename a pinned thing")
+	delete(rows[0], "weekly")
 	rows[2]["name"] = starters[2]
 	rows[2]["price"] = 0
-	_, err = parseProposal(raw(), st, report, nil)
+	_, err = parseProposal(raw(), st, report)
 	require.Error(t, err)
 	rows[2]["price"] = 1
 	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
-		require.Len(t, tools, 2)
+		require.Len(t, tools, 1)
 		require.Equal(t, "stock_report", tools[0].Name)
-		require.Equal(t, "recent_chat", tools[1].Name)
-		result, err := tools[1].Handler(copilot.ToolInvocation{ToolName: "recent_chat", Arguments: map[string]any{}})
+		result, err := tools[0].Handler(copilot.ToolInvocation{ToolName: "stock_report", Arguments: map[string]any{}})
 		require.NoError(t, err)
-		require.JSONEq(t, `[]`, result.TextResultForLLM)
+		require.Contains(t, result.TextResultForLLM, `"recent_chat":[]`)
 		return raw(), nil
 	}
 	_, err = m.buildProposal(context.Background(), "1", st)
@@ -310,11 +318,13 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 
 func TestChatRedactionDropsLinksAndMentions(t *testing.T) {
 	user := &discordgo.User{Username: "Moss", GlobalName: "Mossy"}
-	got := redact([]*discordgo.Message{
+	got, _ := redact([]*discordgo.Message{
 		{Author: user, Content: "hello MOSS"},
+		{Author: user, Content: "<:crickets:123456789012345678> <a:cricket:123456789012345679>"},
+		{Author: user, Content: "<:crickets:123456789012345678> <@123>"},
 		{Author: user, Content: "<@123> come play"},
 		{Author: user, Content: "https://example.org"},
 		{Author: user, Content: "call 555 111 1111"},
 	})
-	require.Equal(t, []string{"hello [member]"}, got)
+	require.Equal(t, []string{"hello [member]", ":crickets: :cricket:"}, got)
 }

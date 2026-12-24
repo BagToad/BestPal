@@ -223,6 +223,10 @@ func (m *Module) post(st database.VendingMachine, msg *discordgo.MessageSend, re
 		if review {
 			target = &cur.Review
 			dirty = st.ReviewKey != cur.ReviewKey
+			if fresh && dirty {
+				// A new draft may also be waiting for its first message ID.
+				return database.ErrVendingStale
+			}
 		}
 		if target.ID != old.ID || target.Channel != old.Channel {
 			return database.ErrVendingStale
@@ -236,7 +240,7 @@ func (m *Module) post(st database.VendingMachine, msg *discordgo.MessageSend, re
 		}
 		return err
 	}
-	if fresh && old.ID != "" && old.ID != id {
+	if !review && fresh && old.ID != "" && old.ID != id {
 		if err := m.session.ChannelMessageDelete(old.Channel, old.ID); err != nil && !missingMessage(err) {
 			return fmt.Errorf("retire old panel: %w", err)
 		}
@@ -279,8 +283,8 @@ func panelMessage(st database.VendingMachine, now time.Time) (*discordgo.Message
 	} else if !available {
 		pick.Placeholder = "All sold out"
 		embed.Description += "\nThe pond is picked clean."
-	} else if st.Low {
-		embed.Description += "\n**Low tide** · Half the usual stock this week."
+	} else if st.Modifier != nil {
+		embed.Description += "\n**This week:** " + clean(st.Modifier.Name)
 	}
 	if closed || !available {
 		pick.Disabled = true
@@ -291,6 +295,30 @@ func panelMessage(st database.VendingMachine, now time.Time) (*discordgo.Message
 		Components:      []discordgo.MessageComponent{row(pick), row(secondary("coins", "My coins"), secondary("help", "How to give"))},
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	}, nil
+}
+
+func ideaSummary(p *database.VendingProposal) *discordgo.MessageEmbedField {
+	total := 0
+	var lines []string
+	for _, source := range p.Ideas {
+		total += source.Messages
+		if source.Unavailable {
+			lines = append(lines, fmt.Sprintf("<#%s> · unavailable", source.Channel))
+		} else {
+			lines = append(lines, fmt.Sprintf("<#%s> · %d", source.Channel, source.Messages))
+		}
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "No ideas channels configured.")
+	}
+	unit := "messages"
+	if total == 1 {
+		unit = "message"
+	}
+	return &discordgo.MessageEmbedField{
+		Name:  fmt.Sprintf("Ideas · %d %s read · %d distinct", total, unit, p.DistinctIdeas),
+		Value: strings.Join(lines, "\n"),
+	}
 }
 
 func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
@@ -304,6 +332,9 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 	switch st.ReviewStatus {
 	case "approved":
 		embed.Description = fmt.Sprintf("<@%s> approved the restock. **%d units** delivered to <#%s>.", st.ReviewedBy, quantity(st.Items), st.Settings.Channel)
+		if st.Modifier != nil {
+			embed.Description += "\n**Modifier:** " + clean(st.Modifier.Name)
+		}
 		if st.Maintenance {
 			embed.Description += "\nStill out of order for maintenance."
 		}
@@ -316,21 +347,33 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 			if p.Manual {
 				title = "Manual restock"
 				embed.Title = title
+				if p.Modifier != nil && st.NextModifier != nil {
+					embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+						Name: "Edit the shelves to apply this prompt", Value: clean(st.NextModifier.Prompt),
+					})
+				}
+			} else if p.Ideas != nil {
+				embed.Fields = append(embed.Fields, ideaSummary(p))
 			}
 			if st.ReviewStatus == "failed" {
 				lines = append(lines, "Lilly couldn't replace this proposal. The previous draft is still here.")
 			}
 			lines = append(lines, note)
-			delivery := fill(*p)
+			if p.Modifier != nil {
+				lines = append(lines, "**Modifier:** "+clean(p.Modifier.Name)+" · This delivery only.")
+			}
+			normal := normalShelf(st)
 			for j, item := range p.Items {
-				qty := delivery[j].Left
 				price := coins(int64(item.Price))
-				old := st.Items[j]
+				old := normal[j]
 				if item.Name == old.Name && old.Price != item.Price {
 					price = coins(int64(old.Price)) + " to " + price
 				}
-				line := fmt.Sprintf("**%s · %s** · %s · %d in stock", codes[j], clean(item.Name), price, qty)
-				if old.Name != "" && item.Name != old.Name {
+				line := fmt.Sprintf("**%s · %s** · %s · %d in stock", codes[j], clean(item.Name), price, item.Stock)
+				if p.Modifier != nil && p.Modifier.Base[j] != item {
+					base := p.Modifier.Base[j]
+					line += fmt.Sprintf("\nNormally %s · %s · %d in stock", clean(base.Name), coins(int64(base.Price)), base.Stock)
+				} else if old.Name != "" && item.Name != old.Name {
 					line += "\nReplaces " + clean(old.Name) + "."
 				}
 				if p.Reasons[j] != "" {
@@ -338,10 +381,7 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 				}
 				lines = append(lines, line)
 			}
-			if p.Low {
-				lines = append(lines, "**Low tide** · Half stock for one week.")
-			}
-			lines = append(lines, fmt.Sprintf("**%d units** · Review all six prices before approval.", quantity(delivery)))
+			lines = append(lines, fmt.Sprintf("**%d units** · Review all six prices before approval.", quantity(fill(*p))))
 			embed.Description = strings.Join(lines, "\n\n")
 			buttons = append(buttons, button("review:"+st.ReviewKey, "Review restock", discordgo.PrimaryButton))
 		} else {

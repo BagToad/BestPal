@@ -49,6 +49,7 @@ environment (see `config.example.yaml`).
 | `/managethings grant` / `/take` | Grant or take things without spending your own |
 | `/managethings rename` / `wipe` | Rename or wipe a thing for everyone |
 | `/vending-bonus` | Confirm a bonus coin grant with a reason, if enabled by an administrator |
+| `/vending-modifiers` | Add, edit or delete reusable restock prompts for Lilly |
 | `/squad-admin` | Squads: `status`, `dryrun`, `run-now`, `user`, `create`, `add`, `remove`, `delete`, `queue-remove`, `refresh-permissions`, `intro-backfill` |
 
 ### Administrator (Administrator Permission)
@@ -99,8 +100,27 @@ The weekly allowance and regular cap both default to one coin. Optional
 moderator bonuses can exceed the cap. They are spent first and expire at
 the next weekly top-up. Buy as often as your balance and stock allow.
 
-At the scheduled time the machine goes **Out of order** and Lilly sends
-a proposal for review. Approval applies stock and prices together.
+At the scheduled time the machine goes **Out of order**. Lilly posts each
+new proposal in its own admin message. Edits and approval update that
+message. Only the latest proposal can be approved. Each time Lilly drafts
+a proposal she reads up to 500 recent messages per selected ideas channel
+from the past seven days. The review shows how many passed the filters
+per channel and flags channels she couldn't read.
+
+Moderators can use `/vending-modifiers` to save a public name and a prompt
+like "Some things are sticky this week." The starter prompts, including
+Low Tide, are editable too. These are suggestions for Lilly, not formulas.
+Review the proposed names, prices and quantities before approving.
+
+Administrators can turn automatic modifiers on or off in **Settings >
+Restock rules** and set the number of normal weeks between them. Under
+**Next delivery**, leave the choice to Lilly, skip a restock's modifier
+or queue a specific prompt, even with automatic selection off. A queued
+choice survives retries. It applies once, on approval, not midweek.
+The next delivery starts from the normal shelves. Bought variants like
+`sticky horse` stay in `/score` and can be given away with `/give`.
+
+Approval applies stock and prices together.
 An early proposal is a preview only. If Lilly is unavailable, retry or
 build the restock manually. Prices stay fixed until delivery. Maintenance
 is independent: ending it never bypasses approval, and approval won't

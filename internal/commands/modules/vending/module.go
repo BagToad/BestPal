@@ -71,6 +71,10 @@ func (m *Module) Register(cmds map[string]*types.Command, _ *types.Dependencies)
 			}},
 		HandlerFunc: m.handle,
 	}
+	cmds["vending-modifiers"] = &types.Command{
+		ApplicationCommand: &discordgo.ApplicationCommand{Name: "vending-modifiers", Description: "Manage reusable restock prompts for Lilly", Contexts: guild, DefaultMemberPermissions: &mod},
+		HandlerFunc:        m.handle,
+	}
 }
 
 type data = discordgo.InteractionResponseData
@@ -114,6 +118,9 @@ func interactionAction(i *discordgo.InteractionCreate) (string, string) {
 		cmd := i.ApplicationCommandData()
 		if cmd.Name == "vending-bonus" {
 			return "bonus", ""
+		}
+		if cmd.Name == "vending-modifiers" {
+			return "modifiers", ""
 		}
 		if cmd.Name == "vending" && len(cmd.Options) == 1 {
 			return cmd.Options[0].Name, ""
@@ -205,6 +212,11 @@ func (m *Module) dispatch(i *discordgo.InteractionCreate, action, arg string) (*
 		return m.resolve(i, arg, action == "cancel")
 	case "pick", "coins", "help":
 		return m.player(i, action, arg)
+	case "modifiers", "mod-view", "mod-add", "mod-edit", "mod-save", "mod-delete":
+		if !utils.HasBanPermissions(i) {
+			return message("You need Ban Members to manage modifier prompts."), nil
+		}
+		return m.modifierLibrary(i, action, arg)
 	case "bonus":
 		if i.Type != discordgo.InteractionApplicationCommand || !utils.HasBanPermissions(i) {
 			return message("You need Ban Members to grant bonus coins."), nil
@@ -243,7 +255,7 @@ func (m *Module) confirm(i *discordgo.InteractionCreate, permission, label strin
 	m.mu.Unlock()
 	style := discordgo.SuccessButton
 	switch label {
-	case "Clear shelf", "Mark out of order", "Reject proposal":
+	case "Clear shelf", "Mark out of order", "Reject proposal", "Delete modifier":
 		style = discordgo.DangerButton
 	}
 	out.Components = []discordgo.MessageComponent{row(button("commit:"+key, label, style), secondary("cancel:"+key, "Cancel"))}

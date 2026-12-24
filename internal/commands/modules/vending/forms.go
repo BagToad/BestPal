@@ -73,8 +73,9 @@ func settingsForm(st database.VendingMachine, action string) *data {
 			field("cap", "Maximum regular coins held", c.RegularCap, 6), enabled("bonuses", "Moderator bonuses", c.Bonuses))
 	case "rules":
 		return form(id, "Restock rules", field("replace", "Consider replacing at or below (%)", c.ReplaceAt, 3),
-			field("increase", "Consider adding stock at or above (%)", c.IncreaseAt, 3), field("low", "Low tide at or below (%)", c.LowAt, 3),
-			field("cooldown", "Weeks between modifiers", c.Cooldown, 2), enabled("enabled", "Allow low tide", c.AllowLow))
+			field("increase", "Consider adding stock at or above (%)", c.IncreaseAt, 3),
+			enabled("automatic", "Automatic modifiers", c.AutoModifiers),
+			field("cooldown", "Weeks between automatic modifiers", c.Cooldown, 2))
 	}
 	return message("Unknown setting.")
 }
@@ -85,8 +86,12 @@ func shelfForm(st database.VendingMachine, j int, draft bool) *data {
 	if draft {
 		s = st.Proposal.Items[j]
 		id = "save-draft:" + st.ReviewKey + ":" + codes[j]
+		stock := "Normal stock (2 to 6)"
+		if st.Proposal.Modifier != nil {
+			stock = "Stock this week (2 to 6)"
+		}
 		return form(id, "Next restock · "+codes[j], field("name", "Thing", s.Name, 100),
-			field("price", "Price at restock (1 to 3 coins)", s.Price, 1), field("stock", "Normal stock (2 to 6)", s.Stock, 1),
+			field("price", "Price at restock (1 to 3 coins)", s.Price, 1), field("stock", stock, s.Stock, 1),
 			choice("colour", "Shelf colour", s.Color, colours...))
 	}
 	return form(id, "Live shelf · "+codes[j], field("stock", "Quantity left (0 to 6)", s.Left, 1), choice("colour", "Shelf colour", s.Color, colours...))
@@ -179,7 +184,7 @@ func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachi
 			details += " <#" + ch + ">"
 		}
 		if len(c.Ideas) > 0 {
-			details += "\nConfirm only after notifying members. Lilly may read up to 100 recent messages per selected channel for each proposal."
+			details += fmt.Sprintf("\nConfirm only after notifying members. Lilly reads up to %d messages from the past seven days per selected channel for each proposal.", ideaMessageLimit)
 		}
 	case "save-schedule":
 		clock, err := time.Parse("15:04", v.one("time"))
@@ -210,14 +215,13 @@ func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachi
 	case "save-rules":
 		replace, a := v.number("replace", 100)
 		increase, b := v.number("increase", 100)
-		low, d := v.number("low", 100)
-		cooldown, e := v.number("cooldown", 52)
-		if !a || !b || !d || !e || replace >= increase || !onOff(v.one("enabled")) {
+		cooldown, valid := v.number("cooldown", 52)
+		if !a || !b || !valid || replace >= increase || !onOff(v.one("automatic")) {
 			return message("Use percentages from 0 to 100, replacement below increase, and a cooldown of 0 to 52 weeks."), nil
 		}
-		c.ReplaceAt, c.IncreaseAt, c.LowAt, c.Cooldown = int(replace), int(increase), int(low), int(cooldown)
-		c.AllowLow = v.one("enabled") == "On"
-		details = fmt.Sprintf("Replace at or below %d%%. Increase at or above %d%%.\nLow tide: %s at or below %d%%. Cooldown: %d weeks.", replace, increase, v.one("enabled"), low, cooldown)
+		c.ReplaceAt, c.IncreaseAt, c.Cooldown = int(replace), int(increase), int(cooldown)
+		c.AutoModifiers = v.one("automatic") == "On"
+		details = fmt.Sprintf("Replace at or below %d%%. Increase at or above %d%%.\nAutomatic modifiers: %s. Cooldown: %d weeks.\nManual choices in Next delivery still apply.", replace, increase, v.one("automatic"), cooldown)
 	default:
 		return nil, database.ErrVendingStale
 	}
@@ -256,7 +260,9 @@ func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachi
 			if cur.ReviewKey == "" {
 				cur.ReviewKey = rand.Text()
 			}
-			cur.InvalidateQuotes()
+			if action != "save-rules" {
+				cur.InvalidateQuotes()
+			}
 			return nil
 		})
 		if err != nil {

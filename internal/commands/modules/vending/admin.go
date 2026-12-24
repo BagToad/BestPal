@@ -50,13 +50,14 @@ func manager(st database.VendingMachine) *data {
 	}
 	return message(status,
 		row(selectShelf(st.Items, "live:"+st.EditKey, "Edit a live shelf")),
-		row(button("next", "Next delivery", discordgo.PrimaryButton), secondary("wallets", "Wallets"), secondary("settings", "Settings")),
+		row(button("next", "Next delivery", discordgo.PrimaryButton), secondary("modifiers", "Modifiers"), secondary("wallets", "Wallets"), secondary("settings", "Settings")),
 		row(secondary("repost", "Repost panel"), toggle))
 }
 
 func settings(st database.VendingMachine) *data {
 	c := st.Settings
 	text := fmt.Sprintf("**Lilly's Pad settings**\n%s %02d:%02d · %s\nWeekly allowance: %s · Regular cap: %s", c.Day, c.Hour, c.Minute, c.Zone, coins(c.Allowance), coins(c.RegularCap))
+	text += "\nAutomatic modifiers: " + automaticStatus(st)
 	if st.Configured() {
 		text += fmt.Sprintf("\nPanel: <#%s> · Review: <#%s>", c.Channel, c.Admin)
 	}
@@ -93,11 +94,11 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 	}
 	switch action {
 	case "propose":
-		if st.Proposal != nil || st.BuildingSince != 0 {
-			if st.Review.ID != "" && st.Review.Channel == st.Settings.Admin {
-				return message(fmt.Sprintf("[Open Lilly's proposal](https://discord.com/channels/%s/%s/%s)", guild, st.Review.Channel, st.Review.ID)), nil
-			}
+		if st.BuildingSince != 0 {
 			return message("Lilly's proposal is going to <#" + st.Settings.Admin + ">."), nil
+		}
+		if st.Proposal != nil {
+			return m.askAgain(i, st), nil
 		}
 		return m.request(guild, st)
 	case "next":
@@ -111,7 +112,8 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		if st.Waiting {
 			text = "Out of order until an admin approves a restock."
 		}
-		return message(text, row(button("propose", "Ask Lilly", discordgo.PrimaryButton), secondary("manual:"+st.ReviewKey, "Build manually"), secondary("manage", "Back"))), nil
+		return message(text, row(modifierMenu(st)),
+			row(button("propose", "Ask Lilly", discordgo.PrimaryButton), secondary("manual:"+st.ReviewKey, "Build manually"), secondary("manage", "Back"))), nil
 	case "maintenance":
 		if st.EditKey != arg {
 			return nil, database.ErrVendingStale
@@ -154,12 +156,14 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		return m.liveAction(i, st, action, arg)
 	}
 	if arg != st.ReviewKey || st.BuildingSince != 0 {
-		if action == "approve" {
+		if action == "approve" || action == "review" || action == "retry" || action == "reject" {
 			return message("The proposal changed. Review the current one.", row(secondary("next", "Review changes"))), nil
 		}
 		return nil, database.ErrVendingStale
 	}
 	switch action {
+	case "queue":
+		return m.queueModifier(i, st)
 	case "manual":
 		if st.Proposal != nil {
 			return nil, database.ErrVendingStale
@@ -167,6 +171,7 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		err := m.changeDraft(guild, arg, func(cur *database.VendingMachine) error {
 			p := starter(*cur)
 			cur.Proposal = &p
+			cur.Review = database.VendingMessage{}
 			cur.ChangeReview("ready")
 			return nil
 		})
@@ -175,9 +180,7 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		}
 		return m.currentPreview(guild)
 	case "retry":
-		return m.confirm(i, "admin", "Ask Lilly again", message("Ask Lilly for a fresh proposal? This replaces your edits if it succeeds."), func() (*data, error) {
-			return m.request(guild, st)
-		}), nil
+		return m.askAgain(i, st), nil
 	}
 	if st.Proposal == nil {
 		return nil, database.ErrVendingStale
@@ -197,6 +200,9 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 	case "approve":
 		if !st.Waiting {
 			return message("This is a preview. Approval opens at restock time."), nil
+		}
+		if err := validate(*st.Proposal, st.Settings); err != nil {
+			return message("Can't approve: "+err.Error()+".", row(secondary("next", "Review changes"))), nil
 		}
 		var note string
 		err := m.changeDraft(guild, arg, func(cur *database.VendingMachine) error {
@@ -219,21 +225,14 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 			return nil, database.ErrVendingStale
 		}
 		return shelfForm(st, slot, true), nil
-	case "modifier":
-		if !st.Settings.AllowLow {
-			return message("Low tide is disabled in Settings."), nil
-		}
-		err := m.changeDraft(guild, arg, func(cur *database.VendingMachine) error {
-			cur.Proposal.Low = !cur.Proposal.Low
-			cur.ChangeReview("ready")
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		return m.currentPreview(guild)
 	}
 	return nil, database.ErrVendingStale
+}
+
+func (m *Module) askAgain(i *discordgo.InteractionCreate, st database.VendingMachine) *data {
+	return m.confirm(i, "admin", "Ask Lilly again", message("Ask Lilly for a fresh proposal? This replaces your edits if it succeeds."), func() (*data, error) {
+		return m.request(i.GuildID, st)
+	})
 }
 
 func (m *Module) request(guild string, st database.VendingMachine) (*data, error) {
@@ -302,16 +301,9 @@ func preview(st database.VendingMachine) (*data, error) {
 	if st.Waiting {
 		buttons = append(buttons, button("approve"+suffix, "Approve restock", discordgo.SuccessButton))
 	}
-	if st.Settings.AllowLow {
-		label := "Apply low tide"
-		if st.Proposal.Low {
-			label = "Use normal stock"
-		}
-		buttons = append(buttons, secondary("modifier"+suffix, label))
-	}
 	buttons = append(buttons, secondary("retry"+suffix, "Ask Lilly again"), button("reject"+suffix, "Reject", discordgo.DangerButton))
 	return &data{Embeds: []*discordgo.MessageEmbed{card}, Files: []*discordgo.File{pngFile("preview.png", img)},
-		Components: []discordgo.MessageComponent{row(selectShelf(view, "draft"+suffix, "Edit a shelf or price")), row(buttons...)}}, nil
+		Components: []discordgo.MessageComponent{row(selectShelf(view, "draft"+suffix, "Edit a shelf or price")), row(modifierMenu(st)), row(buttons...)}}, nil
 }
 
 func selectedSlot(i *discordgo.InteractionCreate) int {
@@ -343,7 +335,7 @@ func (m *Module) liveAction(i *discordgo.InteractionCreate, st database.VendingM
 			pin = "Unpin"
 		}
 		suffix := ":" + key + ":" + codes[j]
-		return message(fmt.Sprintf("**%s**\n%d left · %s until restock · %s\nNormal stock: %d", label, s.Left, coins(int64(s.Price)), s.Color, s.Stock),
+		return message(fmt.Sprintf("**%s**\n%d left · %s until restock · %s\nNormal stock: %d", label, s.Left, coins(int64(s.Price)), s.Color, normalShelf(st)[j].Stock),
 			row(button("edit"+suffix, "Edit stock", discordgo.PrimaryButton), secondary("pin"+suffix, pin), button("clear"+suffix, "Clear", discordgo.DangerButton), secondary("next", "Next delivery"))), nil
 	case "edit":
 		return shelfForm(st, j, false), nil

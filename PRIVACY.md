@@ -33,13 +33,15 @@ Discord data is used only to operate GamerPals community features, including:
 - A role-gated assistant that responds when an authorized member explicitly
   mentions it.
 - Weekly and administrator-requested proposals for Lilly's Pad. These use
-  general thing names, aggregate sales and stock, not individual balances.
+  general thing names, aggregate sales, stock and eligible moderator-written
+  modifier prompts, not individual balances.
   Chat suggestions are off by default. After notifying members, an
   administrator can select up to five public text channels for ideas.
-  A proposal may sample up to 100 recent messages per selected channel
-  from the last seven days. DMs, threads, the review channel, attachments
-  and bot messages are not used. Members' messages are not used to set
-  individual prices or decide who can buy.
+  Each new proposal from Lilly samples up to 500 messages per selected
+  channel from the last seven days. DMs, threads, the review channel,
+  attachments and bot messages are not used. The private review shows how
+  many messages were shared with Lilly per channel. Members' messages are
+  not used to set individual prices or decide who can buy.
 
 ## Storage and retention
 
@@ -59,7 +61,9 @@ Discord data is used only to operate GamerPals community features, including:
 - Application log files, when enabled, are deleted after three days.
 - Gift offers expire after ten minutes. Completed or expired offers are
   removed after the Discord message is updated. Vending stores wallet
-  balances, approved stock, recent sales totals and the pending proposal.
+  balances, approved stock, recent sales totals and the pending proposal,
+  including message counts, not the sampled chats. Modifier prompts stay
+  until edited or deleted. A queued copy stays until replaced or approved.
   Purchase and wallet adjustment history is pruned at weekly rollover
   after 90 days. Bonus reasons are also posted to the admin channel.
 
@@ -71,7 +75,8 @@ BestPal uses:
 - GitHub Copilot for on-demand assistant requests and Lilly's Pad restock
   proposals. If chat suggestions are enabled, the bot filters mentions,
   links and identifiers and masks sampled author names before sending
-  message text for inference. The bot does not save the source chats in
+  message text for inference. Custom emoji names can be included without
+  their Discord IDs. The bot does not save the source chats in
   its database. It requests deletion of the temporary proposal session
   when finished. An administrator reviews the proposed items before sale.
 - GitHub Models for inference when BestPal automatically summarizes a closed

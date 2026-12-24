@@ -52,6 +52,17 @@ func (m *Module) restorePanels() error {
 			msg.Embeds[0].Title = panelTitle
 			_, err = m.session.ChannelMessageEditEmbeds(post.Channel, post.ID, msg.Embeds)
 		}
+		// Refresh an open review after a layout change without replacing the
+		// draft, invalidating its controls or editing past deliveries.
+		if err == nil && post.ID == st.Review.ID && st.Proposal != nil && len(msg.Embeds) == 1 &&
+			msg.Embeds[0].Description != reviewMessage(st).Embeds[0].Description {
+			err = m.db.UpdateVending(guild, func(cur *database.VendingMachine) error {
+				if cur.Review == post && cur.ReviewKey == st.ReviewKey {
+					cur.Review.Dirty = true
+				}
+				return nil
+			})
+		}
 		if err != nil {
 			if !missingMessage(err) {
 				return err
@@ -97,6 +108,22 @@ func reschedule(c database.VendingSettings, now time.Time, last int64) (int64, e
 	return nextRestock(c, now)
 }
 
+// Opening the editor can reach the weekly boundary before the minute tick.
+// BeginRestock credits the allowance only for the caller that claims it.
+func (m *Module) advanceRestock(guild string, st database.VendingMachine, now time.Time) (database.VendingMachine, error) {
+	if now.Unix() < st.Next {
+		return st, nil
+	}
+	next, err := nextRestock(st.Settings, now)
+	if err != nil {
+		return st, err
+	}
+	if err := m.db.BeginRestock(guild, st.Next, next, now.Unix()); err != nil && !errors.Is(err, database.ErrVendingStale) {
+		return st, err
+	}
+	return m.db.Vending(guild)
+}
+
 func (m *Module) tick() error {
 	if m.db == nil || m.session == nil {
 		return nil
@@ -114,21 +141,12 @@ func (m *Module) tick() error {
 	if err != nil || !st.Configured() {
 		return err
 	}
-	if now.Unix() >= st.Next {
-		next, err := nextRestock(st.Settings, now)
-		if err != nil {
-			return err
-		}
-		if err := m.db.BeginRestock(guild, st.Next, next, now.Unix()); err != nil {
-			return err
-		}
-		st, err = m.db.Vending(guild)
-		if err != nil {
-			return err
-		}
+	st, err = m.advanceRestock(guild, st, now)
+	if err != nil {
+		return err
 	}
 	if st.ReviewStatus == "due" {
-		if err := m.startProposal(guild, st.ReviewKey); err != nil {
+		if _, err := m.startProposal(guild, st.ReviewKey); err != nil {
 			return err
 		}
 	} else if st.BuildingSince != 0 && now.Unix()-st.BuildingSince > 180 {
@@ -317,7 +335,7 @@ func ideaSummary(p *database.VendingProposal) *discordgo.MessageEmbedField {
 		unit = "message"
 	}
 	return &discordgo.MessageEmbedField{
-		Name:  fmt.Sprintf("Ideas · %d %s read · %d distinct", total, unit, p.DistinctIdeas),
+		Name:  fmt.Sprintf("Ideas · %d %s read", total, unit),
 		Value: strings.Join(lines, "\n"),
 	}
 }
@@ -346,11 +364,10 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 			p := st.Proposal
 			var lines []string
 			if p.Manual {
-				title = "Manual restock"
-				embed.Title = title
+				embed.Title = "Manual restock"
 				if p.Modifier != nil && st.NextModifier != nil {
 					embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-						Name: "Edit the shelves to apply this prompt", Value: clean(st.NextModifier.Prompt),
+						Name: "Modifier prompt", Value: clean(st.NextModifier.Prompt),
 					})
 				}
 			} else if p.Ideas != nil {
@@ -361,36 +378,7 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 			} else if st.ReviewStatus == "failed" {
 				lines = append(lines, "Lilly couldn't replace this proposal. The previous draft is still here.")
 			}
-			lines = append(lines, note)
-			if p.Modifier != nil {
-				lines = append(lines, "**Modifier:** "+clean(p.Modifier.Name)+" · This delivery only.")
-			}
-			normal := normalShelf(st)
-			for j, item := range p.Items {
-				price := coins(int64(item.Price))
-				old := normal[j]
-				if item.Name == old.Name && old.Price != item.Price {
-					price = coins(int64(old.Price)) + " to " + price
-				}
-				line := fmt.Sprintf("**%s · %s** · %s · %d in stock", codes[j], clean(item.Name), price, item.Stock)
-				base := item
-				if p.Modifier != nil {
-					base = p.Modifier.Base[j]
-				}
-				if item.Skipped {
-					line = fmt.Sprintf("**%s · %s** · Skipped this week. Normally %d at %s.", codes[j], clean(item.Name), item.Stock, price)
-				} else if base != item {
-					line += fmt.Sprintf("\nNormally %s · %s · %d in stock", clean(base.Name), coins(int64(base.Price)), base.Stock)
-				}
-				if old.Name != "" && base.Name != old.Name {
-					line += "\nReplaces " + clean(old.Name) + "."
-				}
-				if p.Reasons[j] != "" {
-					line += "\n" + clean(p.Reasons[j])
-				}
-				lines = append(lines, line)
-			}
-			lines = append(lines, fmt.Sprintf("**%d units** · Review all six prices before approval.", quantity(fill(*p))))
+			lines = append(lines, note, proposalSummary(st))
 			embed.Description = strings.Join(lines, "\n\n")
 			buttons = append(buttons, button("review:"+st.ReviewKey, "Review restock", discordgo.PrimaryButton))
 		} else {

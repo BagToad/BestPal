@@ -135,13 +135,19 @@ type VendingIdeaCount struct {
 	Unavailable bool
 }
 
+// Only Lilly's additions have a known source. Don't retain the chat evidence.
+type VendingAddition struct {
+	FromChat       bool
+	RotationReason string
+}
+
 type VendingProposal struct {
-	Items         VendingShelf
-	Reasons       [ShelfCount]string
-	Modifier      *VendingEffect
-	Manual        bool
-	Ideas         []VendingIdeaCount
-	DistinctIdeas int
+	Items     VendingShelf
+	Reasons   [ShelfCount]string
+	Additions [ShelfCount]*VendingAddition
+	Modifier  *VendingEffect
+	Manual    bool
+	Ideas     []VendingIdeaCount
 }
 
 type VendingMessage struct {

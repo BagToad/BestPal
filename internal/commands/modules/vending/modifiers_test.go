@@ -20,13 +20,7 @@ func TestManageShowsOnlyModifiersToModerators(t *testing.T) {
 	require.Equal(t, int64(discordgo.PermissionBanMembers), *cmds["vending"].ApplicationCommand.DefaultMemberPermissions)
 
 	run := func(sub string, permissions int64) *data {
-		i := component("8", "", false)
-		i.Member.Permissions = permissions
-		i.Type = discordgo.InteractionApplicationCommand
-		i.Data = discordgo.ApplicationCommandInteractionData{Name: "vending", Options: []*discordgo.ApplicationCommandInteractionDataOption{
-			{Name: sub, Type: discordgo.ApplicationCommandOptionSubCommand},
-		}}
-		out, err := dispatch(m, i)
+		out, err := dispatch(m, vendingCommand(sub, permissions))
 		require.NoError(t, err)
 		return out
 	}

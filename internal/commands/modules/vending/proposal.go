@@ -141,14 +141,15 @@ type suggestion struct {
 }
 
 type suggestedShelf struct {
-	Code     string `json:"code"`
-	Name     string `json:"name" jsonschema:"Regular thing name"`
-	Price    int    `json:"price" jsonschema:"Regular price in coins, 1 through max_price"`
-	Stock    int    `json:"stock" jsonschema:"Regular quantity, 2 through 6"`
-	Reason   string `json:"reason" jsonschema:"Brief explanation for the owner, 100 characters maximum"`
-	Evidence []int  `json:"evidence,omitempty" jsonschema:"1-based recent_chat indices for an invented regular"`
-	Empty    bool   `json:"empty,omitempty" jsonschema:"Skip this delivery without changing the regular order"`
-	Weekly   *struct {
+	Code           string `json:"code"`
+	Name           string `json:"name" jsonschema:"Regular thing name"`
+	Price          int    `json:"price" jsonschema:"Regular price in coins, 1 through max_price"`
+	Stock          int    `json:"stock" jsonschema:"Regular quantity, 2 through 6"`
+	Reason         string `json:"reason" jsonschema:"Why offer or skip this thing, as a short clause after because. Omit the action and before/after values. 100 characters maximum."`
+	RotationReason string `json:"rotation_reason,omitempty" jsonschema:"When replacing a regular, why give the outgoing thing a break? A separate clause after because, 100 characters maximum."`
+	Evidence       []int  `json:"evidence,omitempty" jsonschema:"1-based recent_chat indices for an invented regular"`
+	Empty          bool   `json:"empty,omitempty" jsonschema:"Skip this delivery without changing the regular order"`
+	Weekly         *struct {
 		Name  string `json:"name"`
 		Price int    `json:"price"`
 		Stock int    `json:"stock"`
@@ -287,7 +288,7 @@ func (v *suggestion) proposal(st database.VendingMachine, r report) (*database.V
 		if s.Code != codes[j] {
 			return nil, fmt.Errorf("expected shelf %s at position %d", codes[j], j+1)
 		}
-		if !safeText(s.Reason) {
+		if !safeText(s.Reason) || !safeText(s.RotationReason) {
 			return nil, fmt.Errorf("%s needs a plain explanation of at most 100 characters", codes[j])
 		}
 		if s.Empty && (slot.Pinned || slot.Name == "" || s.Weekly != nil || name != slot.Name || s.Stock != slot.Stock || s.Price != slot.Price) {
@@ -297,8 +298,10 @@ func (v *suggestion) proposal(st database.VendingMachine, r report) (*database.V
 			if !slot.Replace {
 				return nil, fmt.Errorf("%s is pinned; keep its exact name", codes[j])
 			}
+			addition := &database.VendingAddition{}
 			if slot.Name != "" {
 				swaps++
+				addition.RotationReason = strings.TrimSpace(s.RotationReason)
 			}
 			if index := slices.IndexFunc(r.Names, func(n string) bool { return strings.EqualFold(name, n) }); index >= 0 {
 				name = r.Names[index]
@@ -313,7 +316,9 @@ func (v *suggestion) proposal(st database.VendingMachine, r report) (*database.V
 				if len(unique) < 2 {
 					return nil, fmt.Errorf("%s: missing evidence for a new thing; cite two distinct chat lines", codes[j])
 				}
+				addition.FromChat = true
 			}
+			p.Additions[j] = addition
 		}
 		if swaps > 1 || invented > 1 {
 			return nil, errors.New("too many new things")
@@ -390,11 +395,7 @@ func (m *Module) buildProposal(ctx context.Context, guild string, st database.Ve
 	if err != nil {
 		return nil, err
 	}
-	distinct := make(map[string]bool)
-	for _, sample := range samples {
-		distinct[sample] = true
-	}
-	p.Ideas, p.DistinctIdeas = counts, len(distinct)
+	p.Ideas = counts
 	return p, nil
 }
 
@@ -455,7 +456,19 @@ func (m *Module) requestOrder(ctx context.Context, st database.VendingMachine, r
 	return nil, fmt.Errorf("%w: %w", errInvalidDraft, err)
 }
 
-func (m *Module) startProposal(guild, key string) error {
+type proposalBuild struct {
+	startKey, buildingKey string
+	done                  chan struct{}
+	err                   error
+}
+
+func (m *Module) startProposal(guild, key string) (*proposalBuild, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Two openers can read the machine on either side of ChangeReview("building").
+	if b := m.build; b != nil && (key == b.startKey || key == b.buildingKey) {
+		return b, nil
+	}
 	var snapshot database.VendingMachine
 	err := m.db.UpdateVending(guild, func(st *database.VendingMachine) error {
 		if !st.Configured() || key != st.ReviewKey || st.BuildingSince != 0 || m.now().Unix() >= st.Next {
@@ -467,8 +480,10 @@ func (m *Module) startProposal(guild, key string) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
+	build := &proposalBuild{startKey: key, buildingKey: snapshot.ReviewKey, done: make(chan struct{})}
+	m.build = build
 	m.refresh()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -477,11 +492,18 @@ func (m *Module) startProposal(guild, key string) error {
 		if err != nil {
 			m.cfg.Logger.Warnf("vending: proposal not available: %v", err)
 		}
-		if finishErr := m.finishProposal(guild, snapshot.ReviewKey, proposal, err); finishErr != nil {
-			m.cfg.Logger.Warnf("vending: publish draft: %v", finishErr)
+		build.err = m.finishProposal(guild, snapshot.ReviewKey, proposal, err)
+		if build.err != nil {
+			m.cfg.Logger.Warnf("vending: publish draft: %v", build.err)
 		}
+		m.mu.Lock()
+		if m.build == build {
+			m.build = nil
+		}
+		close(build.done)
+		m.mu.Unlock()
 	}()
-	return nil
+	return build, nil
 }
 
 func (m *Module) finishProposal(guild, key string, p *database.VendingProposal, cause error) error {

@@ -39,7 +39,7 @@ func modifierList(st database.VendingMachine) *data {
 	add := button("mod-add:"+st.ModifierKey, "Add modifier", discordgo.PrimaryButton)
 	add.Disabled = len(st.Modifiers) >= maxModifiers
 	rows = append(rows, row(add, secondary("manage", "Back")))
-	return message(fmt.Sprintf("**Restock modifiers** · %d/%d\nAdmins can queue one prompt under **Next delivery**. Library changes won't affect live stock, existing drafts or queued prompts.", len(st.Modifiers), maxModifiers), rows...)
+	return message(fmt.Sprintf("**Restock modifiers** · %d/%d\nAdmins can queue one prompt in `/vending manage`. Library changes won't affect live stock, existing drafts or queued prompts.", len(st.Modifiers), maxModifiers), rows...)
 }
 
 func modifierForm(id string, mod database.VendingModifier) *data {
@@ -179,6 +179,7 @@ func (m *Module) queueModifier(i *discordgo.InteractionCreate, st database.Vendi
 		text += "\nThis discards the current draft. Request a new one to see the changes."
 	}
 	return m.confirm(i, "admin", "Set next modifier", message(text), func() (*data, error) {
+		var out *data
 		err := m.changeDraft(i.GuildID, st.ReviewKey, func(cur *database.VendingMachine) error {
 			if next != nil && next.Name != "" && !slices.Contains(cur.Modifiers, *next) {
 				return database.ErrVendingStale
@@ -190,12 +191,10 @@ func (m *Module) queueModifier(i *discordgo.InteractionCreate, st database.Vendi
 			} else {
 				cur.ReviewKey = rand.Text()
 			}
+			out = manager(*cur)
+			out.Content = "Saved for the next restock.\n" + out.Content
 			return nil
 		})
-		if err != nil {
-			return nil, err
-		}
-		return message("Saved for the next restock. The live machine hasn't changed.",
-			row(button("propose", "Ask Lilly", discordgo.PrimaryButton), secondary("next", "Next delivery"))), nil
+		return out, err
 	}), nil
 }

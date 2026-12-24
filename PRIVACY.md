@@ -64,8 +64,9 @@ Discord data is used only to operate GamerPals community features, including:
 - Gift offers expire after ten minutes. Completed or expired offers are
   removed after the Discord message is updated. Vending stores wallet
   balances, approved stock, up to eight scheduled weeks of per-thing
-  prices, stock and sales totals, and the pending proposal, including message
-  counts, not the sampled chats. Modifier prompts stay
+  prices, stock and sales totals, and the pending proposal. It keeps reasons,
+  per-channel message counts and whether an addition came from chat, not
+  the sampled chats. Modifier prompts stay
   until edited or deleted. A queued copy stays until replaced or approved.
   Purchase and wallet adjustment history is pruned at weekly rollover
   after 90 days. Bonus reasons are also posted to the admin channel.

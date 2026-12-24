@@ -37,6 +37,7 @@ type Module struct {
 	publishMu sync.Mutex
 	mu        sync.Mutex
 	confirms  map[string]confirmation
+	build     *proposalBuild
 }
 
 func New(deps *types.Dependencies, agent *agentengine.Agent) *Module {
@@ -58,7 +59,7 @@ func (m *Module) Register(cmds map[string]*types.Command, _ *types.Dependencies)
 		ApplicationCommand: &discordgo.ApplicationCommand{Name: "vending", Description: "Manage Lilly's Pad", Contexts: guild, DefaultMemberPermissions: &mod,
 			Options: []*discordgo.ApplicationCommandOption{
 				{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "manage", Description: "Manage restock modifiers and vending machine settings"},
-				{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "propose", Description: "Ask Lilly for a restock proposal in the admin channel (Administrator)"},
+				{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "propose", Description: "Start or resume the next restock (Administrator)"},
 			}},
 		HandlerFunc: m.handle,
 	}
@@ -132,12 +133,16 @@ func interactionAction(i *discordgo.InteractionCreate) (string, string) {
 
 func (m *Module) handle(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	action, arg := interactionAction(i)
-	// These forms check channel access or guild membership over REST.
 	update := i.Type == discordgo.InteractionMessageComponent && i.Message != nil && i.Message.Flags&discordgo.MessageFlagsEphemeral != 0 && i.Message.Flags&discordgo.MessageFlagsIsComponentsV2 == 0
-	deferReply := action == "save-channels" || action == "commit"
+	opening := action == "next" || action == "propose"
+	deferReply := opening || action == "save-channels" || action == "commit"
 	if deferReply {
 		ack := &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredChannelMessageWithSource, Data: &data{Flags: discordgo.MessageFlagsEphemeral}}
-		if update {
+		if update && opening {
+			// A deferred component update shows no progress while Lilly works.
+			ack = &discordgo.InteractionResponse{Type: discordgo.InteractionResponseUpdateMessage,
+				Data: &data{Content: "Opening the restock...", Components: []discordgo.MessageComponent{}, Embeds: []*discordgo.MessageEmbed{}}}
+		} else if update {
 			ack = &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}
 		}
 		if err := s.InteractionRespond(i.Interaction, ack); err != nil {

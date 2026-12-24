@@ -340,6 +340,9 @@ func (m *Module) submitShelf(i *discordgo.InteractionCreate, st database.Vending
 		}
 		item.Skipped = true
 	}
+	if item.Skipped || !strings.EqualFold(item.Name, st.Proposal.Items[j].Name) {
+		p.Additions[j] = nil
+	}
 	p.Reasons[j] = "Edited by an admin."
 	if err := validate(p, st.Settings); err != nil {
 		return message(err.Error() + "."), nil

@@ -61,7 +61,7 @@ environment (see `config.example.yaml`).
 | `/reset-bowl` | Refill and reopen a candy bowl by message ID or link (Manage Server) |
 | `/debug-empty-bowl` | Debug: drain an active candy bowl, logging grabs like real players. `mode`: empty now so TRICK! shows (default), or leave the last treat to grab yourself (Administrator) |
 | `/vending manage` | Set up Lilly's Pad, adjust shelves and wallets, review deliveries or mark the machine out of order |
-| `/vending propose` | Ask Lilly for a proposal in the configured private admin channel |
+| `/vending propose` | Start or resume the next restock, just like **Next delivery** in `/vending manage` |
 
 ### Moderator (requires Ban Members)
 | Command | Description |
@@ -85,8 +85,8 @@ environment (see `config.example.yaml`).
 1. Run `/vending manage` as an administrator. Choose a panel channel and
    a separate private review channel. Give the bot permission to view both,
    send messages, embed links, attach files and read history.
-2. In **Next delivery**, ask Lilly or build a shelf manually. Review all six
-   things and their prices, then approve the initial restock.
+2. Select **Next delivery** or run `/vending propose`. Lilly prepares the
+   first draft. Use **Approve restock** to open the machine.
 3. In **Settings**, choose a schedule (default Friday at 18:00 in
    `America/Chicago`), allowance, regular coin cap and restock rules. Chat
    history is off by default. Notify members before selecting any public
@@ -102,12 +102,26 @@ coins. Existing machines keep their settings. Change the cap under
 They are spent first and expire at the next weekly top-up. Buy as often
 as your balance and stock allow.
 
-At the scheduled time the machine goes **Out of order**. Lilly posts each
-new proposal in its own admin message. Edits and approval update that
-message. Only the latest proposal can be approved. Each time Lilly drafts
-a proposal she reads up to 500 recent messages per selected ideas channel
-from the past seven days. The review shows how many passed the filters
-per channel and flags channels she couldn't read.
+**Next delivery** and `/vending propose` open the same private editor.
+Lilly starts a draft only if there isn't one. If she's already working
+on it, the editor opens when she's done. Reopening a draft keeps all
+edits. Use **Ask Lilly again** and confirm to replace it. To start
+without Lilly, choose **Build manually** in `/vending manage`.
+
+At the scheduled time the machine goes **Out of order**. Lilly replaces
+any early preview with a fresh proposal. Each new proposal gets its own
+admin message. Edits and approval update that message. Only the latest
+proposal can be approved.
+
+The editor and admin message group new things from chat, returning
+things, rotations, weekly modifiers and things staying on the shelves.
+Each offer shows its cost, stock and reason. Price and stock changes
+compare the proposed order with the previous regular order, not the
+number of units left. A temporary variant doesn't count as a rotation.
+
+For each new proposal Lilly reads up to 500 messages per selected ideas
+channel from the past seven days. The review shows how many passed the
+filters per channel and flags channels she couldn't read.
 
 Lilly submits all six shelves together. She can correct an invalid order
 before it reaches review. If there is still no valid order, the bot retries
@@ -143,18 +157,17 @@ prompts are editable too. Sticky asks Lilly to prefix the original name
 with `sticky `, Factory Seconds offers slightly damaged things for one
 coin, and Supply chain issues can mean a substitute or an empty shelf.
 These are prompts, not formulas. The other sections require Administrator.
-Review the regular order and any weekly changes before approving.
 
 Administrators can turn automatic modifiers on or off in **Settings >
-Restock rules** and set the number of normal weeks between them. Under
-**Next delivery**, leave the choice to Lilly, skip a restock's modifier
-or queue a specific prompt, even with automatic selection off. A queued
-choice survives retries. It applies once, when the restock is approved.
+Restock rules** and set the number of normal weeks between them.
+In `/vending manage` or the editor, leave the choice to Lilly, skip a
+restock's modifier or queue a specific prompt, even with automatic
+selection off. A queued choice survives retries. It applies once, when
+the restock is approved.
 The next delivery starts from the normal shelves. Bought variants like
 `sticky horse` stay in `/score` and can be given away with `/give`.
 
-To deliver an early preview, open `/vending manage` > **Next delivery**,
-review the shelves, then select **Force restock** > **Restock now**.
+To deliver an early preview, select **Force restock** > **Restock now**.
 This applies that exact preview immediately, including edits and any
 modifier. It doesn't change balances, pay an allowance or move the next
 scheduled restock. Lilly still prepares a fresh proposal at the scheduled

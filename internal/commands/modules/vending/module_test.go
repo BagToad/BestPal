@@ -58,6 +58,17 @@ func component(user, action string, admin bool, values ...string) *discordgo.Int
 	return i
 }
 
+func vendingCommand(sub string, permissions int64) *discordgo.InteractionCreate {
+	i := component("9", "", false)
+	i.Type = discordgo.InteractionApplicationCommand
+	i.Message = nil
+	i.Member.Permissions = permissions
+	i.Data = discordgo.ApplicationCommandInteractionData{Name: "vending", Options: []*discordgo.ApplicationCommandInteractionDataOption{
+		{Name: sub, Type: discordgo.ApplicationCommandOptionSubCommand},
+	}}
+	return i
+}
+
 func dispatch(m *Module, i *discordgo.InteractionCreate) (*data, error) {
 	a, arg := interactionAction(i)
 	return m.dispatch(i, a, arg)
@@ -582,10 +593,10 @@ func TestSkippedShelfKeepsItsRegularWithoutRecordingDemand(t *testing.T) {
 		require.NoError(t, err)
 		return out
 	}
-	require.Contains(t, edit("3").Embeds[0].Description, "23 units")
+	require.Contains(t, edit("3").Embeds[0].Description, "Total stock: 23")
 	card := edit("0").Embeds[0]
-	require.Contains(t, card.Description, "Skipped this week")
-	require.Contains(t, card.Description, "20 units")
+	require.Contains(t, card.Description, "**Rotating out**\n- **hotdog** | A2\n  reason: Skipped this week")
+	require.Contains(t, card.Description, "Total stock: 20")
 	require.NoError(t, m.db.UpdateVending("1", func(cur *database.VendingMachine) error {
 		return approve(cur, "9", friday, false)
 	}))

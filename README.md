@@ -119,6 +119,13 @@ if nobody mentioned it this week. Buying the same thing adds to your
 existing `/score` and `/leaderboard` count. Lilly can also invent one
 regular per order, backed by two distinct messages from the ideas channels.
 
+For restocks, `price_history` shows Lilly each offer's price and how many
+units sold out of the quantity stocked. `sales_by_price` compares sales,
+sellouts and coins spent at each price. Both cover the last eight scheduled
+weeks, for one thing or the whole machine. Modifier weeks are separate.
+Skipped shelves and incomplete weeks don't count. Older sales without a
+recorded price stay unpriced.
+
 Sales inform the order without forcing a refill or a replacement. Lilly
 can rotate one occupied, unpinned shelf, even after a sellout. Stocked
 shelves get 2 to 6 units at 1 to 3 coins. Without bonuses, prices cannot

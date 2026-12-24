@@ -33,7 +33,7 @@ Discord data is used only to operate GamerPals community features, including:
 - A role-gated assistant that responds when an authorized member explicitly
   mentions it.
 - Weekly and administrator-requested proposals for Lilly's Pad. These use
-  general thing names, aggregate sales, stock and eligible moderator-written
+  general thing names, prices, aggregate sales, stock and eligible moderator-written
   modifier prompts. For each thing, Lilly sees the total copies held, the
   number of holders and how many hold more than one. The report does not
   include individual holdings, buyer identities or wallet balances.
@@ -64,7 +64,7 @@ Discord data is used only to operate GamerPals community features, including:
 - Gift offers expire after ten minutes. Completed or expired offers are
   removed after the Discord message is updated. Vending stores wallet
   balances, approved stock, up to eight scheduled weeks of per-thing
-  stock and sales totals, and the pending proposal, including message
+  prices, stock and sales totals, and the pending proposal, including message
   counts, not the sampled chats. Modifier prompts stay
   until edited or deleted. A queued copy stays until replaced or approved.
   Purchase and wallet adjustment history is pruned at weekly rollover

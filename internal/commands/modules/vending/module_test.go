@@ -322,7 +322,7 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	require.Error(t, err)
 	rows[2]["price"] = 1
 	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
-		require.Len(t, tools, 2)
+		require.Len(t, tools, 4)
 		require.Equal(t, "stock_report", tools[0].Name)
 		result, err := tools[0].Handler(copilot.ToolInvocation{ToolName: "stock_report", Arguments: map[string]any{}})
 		require.NoError(t, err)
@@ -341,7 +341,7 @@ func TestStructuredOrderCanBeCorrectedBeforeReview(t *testing.T) {
 	calls := 0
 	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
 		calls++
-		require.Len(t, tools, 2)
+		require.Len(t, tools, 4)
 		stock, submit := tools[0], tools[1]
 		require.Equal(t, "submit_restock", submit.Name)
 		require.True(t, submit.SkipPermission)
@@ -492,6 +492,67 @@ func TestProposalUsesAllGeneralThingsAndRotatesASellout(t *testing.T) {
 	require.Equal(t, 3, p.Items[1].Stock)
 	require.Equal(t, 2, p.Items[2].Stock)
 	require.Equal(t, 5, p.Items[3].Stock)
+}
+
+func TestRestockHistoryTools(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	st.Weeks = make([]database.VendingWeek, 6)
+	for _, i := range []int{0, 2, 3, 5} {
+		st.Weeks[i].Regular = true
+	}
+	st.Weeks[0].Sales[0] = database.VendingSale{Name: "Tea bag", Price: 2, Sold: 1, Stock: 4}
+	st.Weeks[0].Sales[1] = database.VendingSale{Name: "@private", Price: 2, Stock: 2}
+	st.Weeks[0].Sales[2] = database.VendingSale{Price: 1, Stock: 5, Sold: 2}
+	st.Weeks[0].Sales[3] = database.VendingSale{Name: "missing", Price: 1}
+	// A partial delivery in week 2 contributes no demand but still ages older prices.
+	st.Weeks[2].Sales[3] = database.VendingSale{Name: "tea bag", Price: 1, Sold: 3, Stock: 3}
+	st.Weeks[3].Sales[4] = database.VendingSale{Name: "TEA BAG", Price: 2, Sold: 0, Stock: 2}
+	st.Weeks[4].Sales[0] = database.VendingSale{Name: "Tea bag", Price: 2, Sold: 4, Stock: 4}
+	st.Weeks[4].Sales[1] = database.VendingSale{Name: "sticky tea bag", Price: 1, Sold: 1, Stock: 2}
+	st.Weeks[5].Undated = true
+	st.Weeks[5].Sales[4] = database.VendingSale{Name: "Tea bag", Sold: 2, Stock: 5}
+
+	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
+		call := func(name string, args map[string]any) string {
+			t.Helper()
+			i := slices.IndexFunc(tools, func(tool copilot.Tool) bool { return tool.Name == name })
+			require.NotEqual(t, -1, i)
+			require.True(t, tools[i].SkipPermission)
+			result, err := tools[i].Handler(copilot.ToolInvocation{ToolName: name, Arguments: args})
+			require.NoError(t, err)
+			require.Equal(t, "success", result.ResultType)
+			return result.TextResultForLLM
+		}
+		var r report
+		require.NoError(t, json.Unmarshal([]byte(call("stock_report", nil)), &r))
+		query := map[string]any{"name": "  TEA   bag "}
+		require.JSONEq(t, `[
+			{"name":"Tea bag","code":"A1","weeks_ago":1,"price":2,"sold":1,"stock":4,"modifier_week":false},
+			{"name":"tea bag","code":"B1","weeks_ago":3,"price":1,"sold":3,"stock":3,"modifier_week":false},
+			{"name":"TEA BAG","code":"B2","weeks_ago":4,"price":2,"sold":0,"stock":2,"modifier_week":false},
+			{"name":"Tea bag","code":"A1","weeks_ago":5,"price":2,"sold":4,"stock":4,"modifier_week":true},
+			{"name":"Tea bag","code":"B2","weeks_ago":null,"price":null,"sold":2,"stock":5,"modifier_week":false}
+		]`, call("price_history", query))
+		require.JSONEq(t, `[
+			{"name":"Tea bag","price":2,"offers":2,"sold":1,"stock":6,"sellouts":0,"coins_spent":2,"modifier_week":false},
+			{"name":"tea bag","price":1,"offers":1,"sold":3,"stock":3,"sellouts":1,"coins_spent":3,"modifier_week":false},
+			{"name":"Tea bag","price":2,"offers":1,"sold":4,"stock":4,"sellouts":1,"coins_spent":8,"modifier_week":true},
+			{"name":"Tea bag","price":null,"offers":1,"sold":2,"stock":5,"sellouts":0,"coins_spent":null,"modifier_week":false}
+		]`, call("sales_by_price", query))
+		var all []priceTotals
+		require.NoError(t, json.Unmarshal([]byte(call("sales_by_price", map[string]any{})), &all))
+		require.Len(t, all, 5, "only the distinct variant should be added")
+		require.Equal(t, "sticky tea bag", all[3].Name)
+		for _, tool := range []string{"price_history", "sales_by_price"} {
+			require.JSONEq(t, "[]", call(tool, map[string]any{"name": "tea"}))
+		}
+		b, err := json.Marshal(map[string]any{"shelves": orderRows(r)})
+		return string(b), err
+	}
+	_, err = m.buildProposal(t.Context(), "1", st)
+	require.NoError(t, err)
 }
 
 func TestSkippedShelfKeepsItsRegularWithoutRecordingDemand(t *testing.T) {

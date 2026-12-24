@@ -400,7 +400,7 @@ func (m *Module) buildProposal(ctx context.Context, guild string, st database.Ve
 
 func (m *Module) requestOrder(ctx context.Context, st database.VendingMachine, r report, prompt string) (*database.VendingProposal, error) {
 	// Tool calls can overlap. Only the first valid submission in this session
-	// is eligible for review. Neither tool publishes or changes the machine.
+	// is eligible for review. No tool publishes or changes the machine.
 	var mu sync.Mutex
 	var read bool
 	var submitted *database.VendingProposal
@@ -430,7 +430,8 @@ func (m *Module) requestOrder(ctx context.Context, st database.VendingMachine, r
 			return copilot.ToolResult{ResultType: "success", TextResultForLLM: "Draft received for review. Do not repeat it."}, nil
 		})
 	submit.SkipPermission = true
-	raw, err := m.ask(ctx, prompt, []copilot.Tool{stock, submit})
+	tools := append([]copilot.Tool{stock, submit}, historyTools(st.Weeks)...)
+	raw, err := m.ask(ctx, prompt, tools)
 	if err != nil {
 		return nil, errors.New("draft session failed")
 	}

@@ -103,6 +103,7 @@ type VendingShelf [ShelfCount]VendingItem
 type VendingSale struct {
 	Name        string
 	Sold, Stock int
+	Price       int `json:",omitempty"` // Zero means the old snapshot didn't record a price.
 }
 
 type VendingWeek struct {
@@ -115,7 +116,7 @@ func vendingWeek(items VendingShelf, regular bool) VendingWeek {
 	week := VendingWeek{Regular: regular}
 	for j, item := range items {
 		if item.Name != "" && !item.Skipped {
-			week.Sales[j] = VendingSale{Name: item.Name, Sold: item.Sold, Stock: item.Stock}
+			week.Sales[j] = VendingSale{Name: item.Name, Sold: item.Sold, Stock: item.Stock, Price: item.Price}
 		}
 	}
 	return week

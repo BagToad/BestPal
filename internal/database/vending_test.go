@@ -96,7 +96,7 @@ func TestVendingUpgradeKeepsPersonalizedAndQueuedPrompts(t *testing.T) {
 			{"name":"Factory Seconds","prompt":"An extra button on each shirt."}
 		],
 		"NextModifier":{"name":"Sticky","prompt":"Some things are sticky this week. Give a few of them suitably sticky names."},
-		"History":[[{"Name":"buttons","Stock":5,"Sold":4}]]
+		"History":[[{"Name":"buttons","Stock":5,"Sold":4,"Price":2}]]
 	}')`)
 	require.NoError(t, err)
 	require.NoError(t, db.UpdateVending("g", func(m *VendingMachine) error {
@@ -113,7 +113,7 @@ func TestVendingUpgradeKeepsPersonalizedAndQueuedPrompts(t *testing.T) {
 	require.Equal(t, *m.NextModifier, m.Modifiers[0], "upgrade should not reapply after an explicit edit")
 	require.Len(t, m.Weeks, 1)
 	require.True(t, m.Weeks[0].Regular)
-	require.Equal(t, VendingSale{Name: "buttons", Stock: 5, Sold: 4}, m.Weeks[0].Sales[0])
+	require.Equal(t, VendingSale{Name: "buttons", Stock: 5, Sold: 4, Price: 2}, m.Weeks[0].Sales[0])
 }
 
 func TestVendingWeeksKeepOffersSeparateFromRegularDemand(t *testing.T) {
@@ -129,6 +129,7 @@ func TestVendingWeeksKeepOffersSeparateFromRegularDemand(t *testing.T) {
 			if i == vendingHistoryWeeks-1 {
 				st.Modifier = &VendingEffect{Name: "Special", Base: st.Items}
 				st.Items[0].Name = "a slightly smaller roll"
+				st.Items[0].Price = 2
 			}
 			return nil
 		}))
@@ -140,9 +141,9 @@ func TestVendingWeeksKeepOffersSeparateFromRegularDemand(t *testing.T) {
 	require.Len(t, m.Weeks, vendingHistoryWeeks)
 	require.Empty(t, m.Weeks[0], "a partial week ages the earlier offers without adding sales")
 	require.False(t, m.Weeks[1].Regular)
-	require.Equal(t, "a slightly smaller roll", m.Weeks[1].Sales[0].Name)
+	require.Equal(t, VendingSale{Name: "a slightly smaller roll", Price: 2, Stock: 4, Sold: 0}, m.Weeks[1].Sales[0])
 	require.True(t, m.Weeks[2].Regular)
-	require.Equal(t, "Warm cinnamon roll", m.Weeks[2].Sales[0].Name)
+	require.Equal(t, VendingSale{Name: "Warm cinnamon roll", Price: 1, Stock: 4, Sold: 0}, m.Weeks[2].Sales[0])
 }
 
 func TestVendingRepeatPurchasesAndWeeklyBoundary(t *testing.T) {
@@ -177,6 +178,7 @@ func TestVendingRepeatPurchasesAndWeeklyBoundary(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, st.Waiting)
 	require.Equal(t, 3, st.Weeks[0].Sales[0].Sold)
+	require.Equal(t, q.Price, st.Weeks[0].Sales[0].Price)
 	_, err = db.Vend(q, now)
 	require.ErrorIs(t, err, ErrVendingClosed)
 }

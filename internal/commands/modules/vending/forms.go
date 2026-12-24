@@ -1,0 +1,327 @@
+package vending
+
+import (
+	"crypto/rand"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"gamerpal/internal/database"
+	"github.com/bwmarrin/discordgo"
+)
+
+func form(id, title string, inputs ...discordgo.MessageComponent) *data {
+	return &data{CustomID: prefix + id, Title: title, Components: inputs}
+}
+
+func field(id, label string, value any, length int) discordgo.Label {
+	return discordgo.Label{Label: label, Component: discordgo.TextInput{CustomID: id, Style: discordgo.TextInputShort,
+		Value: fmt.Sprint(value), MaxLength: length, Required: new(true)}}
+}
+
+func choice(id, label, selected string, options ...string) discordgo.Label {
+	menu := discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: id, Required: new(true), MaxValues: 1}
+	for _, option := range options {
+		menu.Options = append(menu.Options, discordgo.SelectMenuOption{Value: option, Label: option, Default: option == selected})
+	}
+	return discordgo.Label{Label: label, Component: menu}
+}
+
+func enabled(id, label string, on bool) discordgo.Label {
+	value := "Off"
+	if on {
+		value = "On"
+	}
+	return choice(id, label, value, "On", "Off")
+}
+
+func channelField(id, label string, channels ...string) discordgo.Label {
+	menu := discordgo.SelectMenu{MenuType: discordgo.ChannelSelectMenu, CustomID: id, Required: new(true), MinValues: new(1), MaxValues: 1,
+		ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}}
+	if id == "ideas" {
+		menu.Required = new(false)
+		menu.MinValues = new(0)
+		menu.MaxValues = 5
+	}
+	for _, channel := range channels {
+		if channel != "" {
+			menu.DefaultValues = append(menu.DefaultValues, discordgo.SelectMenuDefaultValue{Type: discordgo.SelectMenuDefaultValueChannel, ID: channel})
+		}
+	}
+	return discordgo.Label{Label: label, Component: menu}
+}
+
+func settingsForm(st database.VendingMachine, action string) *data {
+	c := st.Settings
+	id := "save-" + action + ":" + st.EditKey
+	switch action {
+	case "channels":
+		ideas := channelField("ideas", "Public chats for ideas (optional)", c.Ideas...)
+		ideas.Description = "Leave empty for no history. Notify members before enabling."
+		return form(id, "Machine channels", channelField("panel", "Panel channel", c.Channel), channelField("admin", "Private admin channel", c.Admin), ideas)
+	case "schedule":
+		var days []string
+		for d := time.Sunday; d <= time.Saturday; d++ {
+			days = append(days, d.String())
+		}
+		return form(id, "Weekly restock", choice("day", "Day", c.Day.String(), days...),
+			field("time", "Time (HH:MM)", fmt.Sprintf("%02d:%02d", c.Hour, c.Minute), 5), field("zone", "Time zone", c.Zone, 60))
+	case "economy":
+		return form(id, "Weekly coin rules", field("allowance", "Coins added each week", c.Allowance, 6),
+			field("cap", "Maximum regular coins held", c.RegularCap, 6), enabled("bonuses", "Moderator bonuses", c.Bonuses))
+	case "rules":
+		return form(id, "Restock rules", field("replace", "Consider replacing at or below (%)", c.ReplaceAt, 3),
+			field("increase", "Consider adding stock at or above (%)", c.IncreaseAt, 3), field("low", "Low tide at or below (%)", c.LowAt, 3),
+			field("cooldown", "Weeks between modifiers", c.Cooldown, 2), enabled("enabled", "Allow low tide", c.AllowLow))
+	}
+	return message("Unknown setting.")
+}
+
+func shelfForm(st database.VendingMachine, j int, draft bool) *data {
+	s := st.Items[j]
+	id := "save-live:" + st.EditKey + ":" + codes[j]
+	if draft {
+		s = st.Proposal.Items[j]
+		id = "save-draft:" + st.ReviewKey + ":" + codes[j]
+		return form(id, "Next restock · "+codes[j], field("name", "Thing", s.Name, 100),
+			field("price", "Price at restock (1 to 3 coins)", s.Price, 1), field("stock", "Normal stock (2 to 6)", s.Stock, 1),
+			choice("colour", "Shelf colour", s.Color, colours...))
+	}
+	return form(id, "Live shelf · "+codes[j], field("stock", "Quantity left (0 to 6)", s.Left, 1), choice("colour", "Shelf colour", s.Color, colours...))
+}
+
+type answers map[string][]string
+
+func valuesOf(i *discordgo.InteractionCreate) answers {
+	out := answers{}
+	for _, c := range i.ModalSubmitData().Components {
+		if label, ok := c.(*discordgo.Label); ok {
+			c = label.Component
+		}
+		switch v := c.(type) {
+		case *discordgo.TextInput:
+			out[v.CustomID] = []string{strings.TrimSpace(v.Value)}
+		case *discordgo.SelectMenu:
+			out[v.CustomID] = v.Values
+		}
+	}
+	return out
+}
+
+func (a answers) one(key string) string {
+	if len(a[key]) != 1 {
+		return ""
+	}
+	return a[key][0]
+}
+func (a answers) number(key string, max int64) (int64, bool) {
+	n, err := strconv.ParseInt(a.one(key), 10, 64)
+	return n, err == nil && n >= 0 && n <= max
+}
+
+func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachine, action, arg string) (*data, error) {
+	v := valuesOf(i)
+	switch action {
+	case "correct":
+		parts := strings.Split(arg, ":")
+		if len(parts) != 4 {
+			return nil, database.ErrVendingStale
+		}
+		before, err := m.db.VendingWallet(i.GuildID, parts[0])
+		if err != nil {
+			return nil, err
+		}
+		if fmt.Sprintf("%s:%d:%d:%d", parts[0], before.Regular, before.Bonus, st.Next) != arg {
+			return nil, database.ErrVendingStale
+		}
+		regular, ok := v.number("regular", st.Settings.RegularCap)
+		bonus, valid := v.number("bonus", maxCoins-regular)
+		if !ok || !valid {
+			return message("Use non-negative balances within the regular coin cap."), nil
+		}
+		return m.walletConfirmation(i, st, parts[0], before, database.Wallet{Regular: regular, Bonus: bonus}, v.one("reason"), false)
+	case "save-draft", "save-live":
+		return m.submitShelf(i, st, action, arg, v)
+	}
+	if arg != st.EditKey {
+		return nil, database.ErrVendingStale
+	}
+	c := st.Settings
+	var details string
+	switch action {
+	case "save-channels":
+		c.Channel, c.Admin, c.Ideas = v.one("panel"), v.one("admin"), v["ideas"]
+		if c.Channel == "" || c.Admin == "" || c.Channel == c.Admin || len(c.Ideas) > 5 {
+			return message("Choose different panel and admin text channels."), nil
+		}
+		if err := m.checkChannel(i.GuildID, c.Channel, "panel"); err != nil {
+			m.cfg.Logger.Warnf("vending: panel channel: %v", err)
+			return message("Choose an accessible panel text channel in this server."), nil
+		}
+		if err := m.checkChannel(i.GuildID, c.Admin, "review"); err != nil {
+			m.cfg.Logger.Warnf("vending: admin channel: %v", err)
+			return message("Choose a private admin text channel the bot can access."), nil
+		}
+		details = fmt.Sprintf("Panel: <#%s>\nReview: <#%s>\nIdeas:", c.Channel, c.Admin)
+		if len(c.Ideas) == 0 {
+			details += " off"
+		}
+		for j, ch := range c.Ideas {
+			if ch == c.Channel || ch == c.Admin || slices.Contains(c.Ideas[:j], ch) {
+				return message("Choose separate public chat channels for ideas."), nil
+			}
+			if err := m.checkChannel(i.GuildID, ch, "ideas"); err != nil {
+				m.cfg.Logger.Warnf("vending: chat channel: %v", err)
+				return message("Only public text channels with visible history can supply ideas."), nil
+			}
+			details += " <#" + ch + ">"
+		}
+		if len(c.Ideas) > 0 {
+			details += "\nConfirm only after notifying members. Lilly may read up to 100 recent messages per selected channel for each proposal."
+		}
+	case "save-schedule":
+		clock, err := time.Parse("15:04", v.one("time"))
+		if err != nil {
+			return message("Use 24-hour time, like 18:00."), nil
+		}
+		c.Hour, c.Minute = clock.Hour(), clock.Minute()
+		c.Zone = v.one("zone")
+		if _, err := time.LoadLocation(c.Zone); err != nil || c.Zone == "" || c.Zone == "Local" {
+			return message("Use a time zone like America/Chicago or UTC."), nil
+		}
+		c.Day = time.Sunday
+		for c.Day <= time.Saturday && c.Day.String() != v.one("day") {
+			c.Day++
+		}
+		if c.Day > time.Saturday {
+			return message("Choose a day of the week."), nil
+		}
+		details = "Weekly restock: " + c.Day.String() + " at " + v.one("time") + " " + c.Zone
+	case "save-economy":
+		allowance, ok := v.number("allowance", 999999)
+		capacity, valid := v.number("cap", 999999)
+		if !ok || !valid || allowance < 1 || capacity < allowance || !onOff(v.one("bonuses")) {
+			return message("Use a positive weekly allowance and a regular cap at least as large."), nil
+		}
+		c.Allowance, c.RegularCap, c.Bonuses = allowance, capacity, v.one("bonuses") == "On"
+		details = fmt.Sprintf("Weekly allowance: %s\nRegular cap: %s\nModerator bonuses: %s\nExisting coins are unchanged until the next weekly top-up.", coins(allowance), coins(capacity), v.one("bonuses"))
+	case "save-rules":
+		replace, a := v.number("replace", 100)
+		increase, b := v.number("increase", 100)
+		low, d := v.number("low", 100)
+		cooldown, e := v.number("cooldown", 52)
+		if !a || !b || !d || !e || replace >= increase || !onOff(v.one("enabled")) {
+			return message("Use percentages from 0 to 100, replacement below increase, and a cooldown of 0 to 52 weeks."), nil
+		}
+		c.ReplaceAt, c.IncreaseAt, c.LowAt, c.Cooldown = int(replace), int(increase), int(low), int(cooldown)
+		c.AllowLow = v.one("enabled") == "On"
+		details = fmt.Sprintf("Replace at or below %d%%. Increase at or above %d%%.\nLow tide: %s at or below %d%%. Cooldown: %d weeks.", replace, increase, v.one("enabled"), low, cooldown)
+	default:
+		return nil, database.ErrVendingStale
+	}
+	if action == "save-schedule" || !st.Configured() {
+		next, err := reschedule(c, m.now(), st.LastPay)
+		if err != nil {
+			return nil, err
+		}
+		details += fmt.Sprintf("\nNext scheduled restock: <t:%d:F>", next)
+	}
+	if st.Proposal != nil || st.BuildingSince != 0 {
+		details += "\nThis will discard the pending proposal."
+	}
+	guild := i.GuildID
+	return m.confirm(i, "admin", "Save settings", message(details), func() (*data, error) {
+		err := m.change(guild, arg, func(cur *database.VendingMachine) error {
+			if st.ReviewKey != cur.ReviewKey || cur.Configured() && m.now().Unix() >= cur.Next {
+				return database.ErrVendingStale
+			}
+			if (action == "save-schedule" || !cur.Configured()) && c.Channel != "" {
+				next, err := reschedule(c, m.now(), cur.LastPay)
+				if err != nil {
+					return err
+				}
+				if !cur.Configured() {
+					cur.Unspent = min(c.Allowance, c.RegularCap)
+				}
+				cur.Next = next
+			}
+			cur.Settings = c
+			if cur.Proposal != nil || cur.BuildingSince != 0 {
+				cur.Proposal = nil
+				cur.BuildingSince = 0
+				cur.ChangeReview("invalidated")
+			}
+			if cur.ReviewKey == "" {
+				cur.ReviewKey = rand.Text()
+			}
+			cur.InvalidateQuotes()
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		cur, err := m.db.Vending(guild)
+		if err != nil {
+			return nil, err
+		}
+		out := manager(cur)
+		out.Content = "Settings saved.\n" + out.Content
+		return out, nil
+	}), nil
+}
+
+func onOff(v string) bool { return v == "On" || v == "Off" }
+
+func (m *Module) submitShelf(i *discordgo.InteractionCreate, st database.VendingMachine, action, arg string, v answers) (*data, error) {
+	key, code, _ := strings.Cut(arg, ":")
+	j := slices.Index(codes[:], code)
+	if j < 0 || !st.Configured() {
+		return nil, database.ErrVendingStale
+	}
+	color := v.one("colour")
+	n, ok := v.number("stock", 6)
+	if !ok || !slices.Contains(colours, color) {
+		return message("Choose a shelf colour and a quantity from 0 to 6."), nil
+	}
+	guild := i.GuildID
+	if action == "save-live" {
+		if st.EditKey != key || st.Items[j].Name == "" {
+			return nil, database.ErrVendingStale
+		}
+		before := st.Items[j]
+		st.Items[j].Left, st.Items[j].Color = int(n), color
+		img, err := render(st.Items, st.Closed(m.now()))
+		if err != nil {
+			return nil, err
+		}
+		out := message(fmt.Sprintf("**%s · %s** · %s\n%d to %d left · %s to %s. This delivery only.", code, clean(before.Name), coins(int64(before.Price)), before.Left, n, before.Color, color))
+		out.Files = []*discordgo.File{pngFile("preview.png", img)}
+		return m.confirm(i, "admin", "Apply live", out, func() (*data, error) { return m.saveLive(guild, key, j, int(n), color) }), nil
+	}
+	if st.Proposal == nil || key != st.ReviewKey {
+		return nil, database.ErrVendingStale
+	}
+	price, valid := v.number("price", 3)
+	if !valid || price < 1 || n < 2 {
+		return message("Use 1 to 3 coins and 2 to 6 units."), nil
+	}
+	p := *st.Proposal
+	item := &p.Items[j]
+	item.Name = database.NormalizeScoreItemName(v.one("name"))
+	item.Stock, item.Price, item.Color = int(n), int(price), color
+	p.Reasons[j] = "Edited by an admin."
+	if err := validate(p, st.Settings); err != nil {
+		return message(err.Error() + "."), nil
+	}
+	err := m.changeDraft(guild, key, func(cur *database.VendingMachine) error {
+		cur.Proposal = &p
+		cur.ChangeReview("ready")
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return m.currentPreview(guild)
+}

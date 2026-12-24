@@ -25,12 +25,12 @@ import (
 	"gamerpal/internal/commands/modules/say"
 	"gamerpal/internal/commands/modules/scamguard"
 	"gamerpal/internal/commands/modules/score"
-	"gamerpal/internal/commands/modules/slidepuzzle"
 	"gamerpal/internal/commands/modules/squads"
 	"gamerpal/internal/commands/modules/status"
 	"gamerpal/internal/commands/modules/trickortreat"
 	"gamerpal/internal/commands/modules/trivia"
 	"gamerpal/internal/commands/modules/userstats"
+	"gamerpal/internal/commands/modules/vending"
 	"gamerpal/internal/commands/modules/welcome"
 	"gamerpal/internal/commands/types"
 	internalConfig "gamerpal/internal/config"
@@ -100,6 +100,7 @@ func NewModuleHandlerWithGuard(cfg *internalConfig.Config, session *discordgo.Se
 
 // registerModules registers all command modules
 func (h *ModuleHandler) registerModules() {
+	agent := agentadapter.New(h.deps)
 	// Define modules with their constructors and names
 	modules := []struct {
 		name   string
@@ -122,11 +123,11 @@ func (h *ModuleHandler) registerModules() {
 		{"1984", nineteeneightyfour.New(h.deps)},
 		{"scamguard", scamguard.New(h.deps)},
 		{"score", score.New(h.deps)},
-		{"agentadapter", agentadapter.New(h.deps)},
+		{"agentadapter", agent},
 		{"trickortreat", trickortreat.New(h.deps)},
 		{"msgsearch", msgsearch.New(h.deps)},
 		{"eventfeed", eventfeed.New(h.deps)},
-		{"slidepuzzle", slidepuzzle.New(h.deps)},
+		{"vending", vending.New(h.deps, agent.Agent())},
 		{"squads", squads.New(h.deps)},
 		{"advent", advent.New(h.deps)},
 		{"trivia", trivia.New(h.deps)},
@@ -253,11 +254,17 @@ func (h *ModuleHandler) HandleComponentInteraction(s *discordgo.Session, i *disc
 		} else {
 			h.config.Logger.Warn("Trick-or-treat interaction received but trickortreat module not available")
 		}
-	case strings.HasPrefix(cid, "sp:"):
-		if spMod, ok := h.GetModule("slidepuzzle").(*slidepuzzle.Module); ok {
-			spMod.HandleComponent(s, i)
+	case strings.HasPrefix(cid, "vend:"):
+		if mod, ok := h.GetModule("vending").(*vending.Module); ok {
+			mod.HandleComponent(s, i)
 		} else {
-			h.config.Logger.Warn("Slide puzzle interaction received but slidepuzzle module not available")
+			h.config.Logger.Warn("Vending interaction received but module not available")
+		}
+	case strings.HasPrefix(cid, "gift:"):
+		if mod, ok := h.GetModule("score").(*score.Module); ok {
+			mod.HandleComponent(s, i)
+		} else {
+			h.config.Logger.Warn("Gift interaction received but score module not available")
 		}
 	case strings.HasPrefix(cid, "sq:"):
 		if sqMod, ok := h.GetModule("squads").(*squads.Module); ok {
@@ -310,11 +317,11 @@ func (h *ModuleHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Int
 		}
 		return
 	}
-	if strings.HasPrefix(cid, "sp:") {
-		if spMod, ok := h.GetModule("slidepuzzle").(*slidepuzzle.Module); ok {
-			spMod.HandleModalSubmit(s, i)
+	if strings.HasPrefix(cid, "vend:") {
+		if mod, ok := h.GetModule("vending").(*vending.Module); ok {
+			mod.HandleModalSubmit(s, i)
 		} else {
-			h.config.Logger.Warn("Slide puzzle modal submit received but slidepuzzle module not available")
+			h.config.Logger.Warn("Vending form received but module not available")
 		}
 		return
 	}

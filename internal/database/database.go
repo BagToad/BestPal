@@ -193,6 +193,12 @@ func (db *DB) initTables() error {
 		PRIMARY KEY (guild_id, key)
 	);
 
+	CREATE TABLE IF NOT EXISTS retired_panels (
+		guild_id TEXT PRIMARY KEY,
+		channel_id TEXT NOT NULL,
+		message_id TEXT NOT NULL
+	);
+
 	CREATE TABLE IF NOT EXISTS score_items (
 		id         INTEGER PRIMARY KEY,
 		guild_id   TEXT NOT NULL,
@@ -232,11 +238,8 @@ func (db *DB) initTables() error {
 		return fmt.Errorf("failed to create event feed tables: %w", err)
 	}
 
-	if _, err := db.conn.Exec(slidePuzzleSchema); err != nil {
-		return fmt.Errorf("failed to create slide puzzle tables: %w", err)
-	}
-	if err := db.migrateSlidePuzzles(); err != nil {
-		return err
+	if _, err := db.conn.Exec(vendingSchema + giftSchema); err != nil {
+		return fmt.Errorf("failed to initialize vending and gifts: %w", err)
 	}
 
 	if _, err := db.conn.Exec(squadsSchema); err != nil {
@@ -305,24 +308,21 @@ func (db *DB) initTables() error {
 		}
 	}
 
-	if err := db.dropLegacyIntroductionThreads(); err != nil {
+	if err := db.removeRetiredData(); err != nil {
 		return err
 	}
 
 	return nil
 }
 
-// dropLegacyIntroductionThreads removes the retired introduction_threads table
-// with secure_delete enabled so freed SQLite pages are zeroed out rather than
-// leaving old message bodies recoverable on disk.
-func (db *DB) dropLegacyIntroductionThreads() error {
-	var name string
-	err := db.conn.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'introduction_threads'`).Scan(&name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("failed to check legacy introduction_threads table: %w", err)
+// Zero freed pages containing old messages, votes and uploaded images. Keep
+// only the Discord addresses needed to retire boards once the bot connects.
+func (db *DB) removeRetiredData() error {
+	var needed bool
+	if err := db.conn.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table'
+		AND name IN ('introduction_threads','slide_puzzles','slide_puzzle_votes','slide_puzzle_images'))
+		OR EXISTS (SELECT 1 FROM guild_config WHERE key IN ('slide_puzzle_grid_size','slide_puzzle_round_duration'))`).Scan(&needed); err != nil || !needed {
+		return err
 	}
 
 	var prevSecureDelete int
@@ -342,10 +342,42 @@ func (db *DB) dropLegacyIntroductionThreads() error {
 		}()
 	}
 
-	if _, err := db.conn.Exec(`DROP TABLE IF EXISTS introduction_threads`); err != nil {
-		return fmt.Errorf("failed to drop legacy introduction_threads table: %w", err)
+	tx, err := db.conn.Begin()
+	if err != nil {
+		return err
 	}
-	return nil
+	defer func() { _ = tx.Rollback() }()
+	hasPanels, err := tableHasColumn(tx, "slide_puzzles", "message_id")
+	if err != nil {
+		return err
+	}
+	if hasPanels {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO retired_panels (guild_id, channel_id, message_id)
+			SELECT guild_id, channel_id, message_id FROM slide_puzzles`); err != nil {
+			return fmt.Errorf("queue retired panels: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS introduction_threads;
+		DROP TABLE IF EXISTS slide_puzzle_votes;
+		DROP TABLE IF EXISTS slide_puzzles;
+		DROP TABLE IF EXISTS slide_puzzle_images;
+		DELETE FROM guild_config WHERE key IN ('slide_puzzle_grid_size','slide_puzzle_round_duration');`); err != nil {
+		return fmt.Errorf("remove retired data: %w", err)
+	}
+	return tx.Commit()
+}
+
+func (db *DB) RetiredPanel(guildID string) (channel, message string, pending bool, err error) {
+	err = db.conn.QueryRow(`SELECT channel_id, message_id FROM retired_panels WHERE guild_id=?`, guildID).Scan(&channel, &message)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	return channel, message, err == nil, err
+}
+
+func (db *DB) FinishPanelCleanup(guildID string) error {
+	_, err := db.conn.Exec(`DELETE FROM retired_panels WHERE guild_id=?`, guildID)
+	return err
 }
 
 func (db *DB) SetWelcomeMessage(userId string, message string) error {

@@ -19,6 +19,7 @@ environment (see `config.example.yaml`).
 | `/game-thread` | Autocomplete search for LFG game threads |
 | `/lfg now` | Mark yourself as "Looking NOW" inside an LFG thread |
 | `/score` | See what someone has (optional `collection`, e.g. `Holiday 2026`) |
+| `/give` | Offer a general thing you own to another member. They have 10 minutes to accept. |
 | `/leaderboard` | See who has the most of something (optional `collection`) |
 | `/things` | Pull 3 random things out of the hat (optional `collection`) |
 | `/advent` | See your Advent Calendar set progress (`detailed: true` for your full inventory) |
@@ -45,8 +46,9 @@ environment (see `config.example.yaml`).
 | `/lfg refresh-thread-cache` | Rebuild LFG thread cache (includes archived) |
 | `/userstats` | Show server member statistics |
 | `/search` | Search server messages (Discord search API) and export result pages as a CSV spreadsheet; `page_start`/`page_end` pick a page range (25 results/page) |
-| `/give` / `/take` | Give or take things from a user |
+| `/managethings grant` / `/take` | Grant or take things without spending your own |
 | `/managethings rename` / `wipe` | Rename or wipe a thing for everyone |
+| `/vending-bonus` | Confirm a bonus coin grant with a reason, if enabled by an administrator |
 | `/squad-admin` | Squads: `status`, `dryrun`, `run-now`, `user`, `create`, `add`, `remove`, `delete`, `queue-remove`, `refresh-permissions`, `intro-backfill` |
 
 ### Administrator (Administrator Permission)
@@ -57,6 +59,8 @@ environment (see `config.example.yaml`).
 | `/spawn-bowl` | Put out a trick-or-treat candy bowl now (Manage Server) |
 | `/reset-bowl` | Refill and reopen a candy bowl by message ID or link (Manage Server) |
 | `/debug-empty-bowl` | Debug: drain an active candy bowl, logging grabs like real players. `mode`: empty now so TRICK! shows (default), or leave the last treat to grab yourself (Administrator) |
+| `/vending manage` | Set up Lilly's Pad, adjust shelves and wallets, review deliveries or mark the machine out of order |
+| `/vending propose` | Ask Lilly for a proposal in the configured private admin channel |
 
 ### Moderator (requires Ban Members)
 | Command | Description |
@@ -74,6 +78,35 @@ environment (see `config.example.yaml`).
 |--------|---------|
 | `welcome` | Scheduled member welcome tasks |
 | `say` | Dispatch scheduled anonymous messages |
+
+## Lilly's Pad
+
+1. Run `/vending manage` as an administrator. Choose a panel channel and
+   a separate private review channel. Give the bot permission to view both,
+   send messages, embed links, attach files and read history.
+2. In **Next delivery**, ask Lilly or build a shelf manually. Review all six
+   things and their prices, then approve the initial restock.
+3. In **Settings**, choose a schedule (default Friday at 18:00 in
+   `America/Chicago`), allowance, regular coin cap and restock rules. Chat
+   history is off by default. Notify members before selecting any public
+   channels for ideas. See [PRIVACY.md](PRIVACY.md).
+
+Each rectangle is one unit. Pick a thing to see the price and confirm
+privately. It goes straight into `/score`, not a separate collection.
+The weekly allowance and regular cap both default to one coin. Optional
+moderator bonuses can exceed the cap. They are spent first and expire at
+the next weekly top-up. Buy as often as your balance and stock allow.
+
+At the scheduled time the machine goes **Out of order** and Lilly sends
+a proposal for review. Approval applies stock and prices together.
+An early proposal is a preview only. If Lilly is unavailable, retry or
+build the restock manually. Prices stay fixed until delivery. Maintenance
+is independent: ending it never bypasses approval, and approval won't
+reopen a machine still under maintenance.
+
+`/give user:@friend thing:hotdog` posts an offer after private confirmation.
+Only the recipient can accept or pass. Only the sender can withdraw.
+Coins and event collections can't be gifted.
 
 ## Quick Start
 

@@ -434,15 +434,27 @@ func (db *DB) GetScoreRankInCollection(guildID, collection, thing, userID string
 // PurgeScoreMember deletes everything a user holds in a guild, across every
 // collection, e.g. after they leave it.
 func (db *DB) PurgeScoreMember(guildID, userID string) error {
+	tx, err := db.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	for _, table := range []string{"score_items", "advent_pieces"} {
-		if _, err := db.conn.Exec(
+		if _, err := tx.Exec(
 			`DELETE FROM `+table+` WHERE guild_id = ? AND user_id = ?`,
 			guildID, userID,
 		); err != nil {
 			return fmt.Errorf("failed to purge score member: %w", err)
 		}
 	}
-	return nil
+	if _, err := tx.Exec(`UPDATE thing_gifts SET status='unavailable' WHERE guild_id=? AND (sender=? OR recipient=?) AND status IN ('draft','open')`, guildID, userID, userID); err != nil {
+		return err
+	}
+	// Keep the empty wallet until the next allowance so rejoining cannot pay twice.
+	if _, err := tx.Exec(`UPDATE vending_wallets SET regular=0,bonus=0 WHERE guild_id=? AND user_id=?`, guildID, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RenameResult reports what RenameScoreItem did.
@@ -547,6 +559,9 @@ func (db *DB) RenameScoreItem(guildID, from, to string) (result RenameResult, pe
 	); err != nil {
 		return 0, 0, fmt.Errorf("failed to respell score item: %w", err)
 	}
+	if err := reconcileThings(tx, guildID, fromKey, to); err != nil {
+		return 0, 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, fmt.Errorf("failed to commit rename: %w", err)
 	}
@@ -559,7 +574,12 @@ func (db *DB) WipeScoreItem(guildID, thing string) (people int, err error) {
 	if thing, err = validateScoreItem(thing, 1); err != nil {
 		return 0, err
 	}
-	res, err := db.conn.Exec(
+	tx, err := db.conn.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(
 		`DELETE FROM score_items WHERE guild_id = ? AND collection_key = '' AND name_key = ?`,
 		guildID, scoreItemKey(thing),
 	)
@@ -570,7 +590,12 @@ func (db *DB) WipeScoreItem(guildID, thing string) (people int, err error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to count wiped score items: %w", err)
 	}
-	return int(n), nil
+	if n > 0 {
+		if err := reconcileThings(tx, guildID, scoreItemKey(thing), ""); err != nil {
+			return 0, err
+		}
+	}
+	return int(n), tx.Commit()
 }
 
 // ListScoreCollections returns the named collections with things held in a

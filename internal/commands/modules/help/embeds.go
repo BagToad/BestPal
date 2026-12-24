@@ -34,7 +34,12 @@ func helpCommandsEmbed() *discordgo.MessageEmbed {
 			},
 			{
 				Name:   "/score",
-				Value:  "See what someone has\n• Use `/score` for yourself or `/score user:@username` for someone else",
+				Value:  "See what someone has, including things bought at Lilly's Pad.\n• Use `/score` for yourself or `/score user:@username` for someone else",
+				Inline: false,
+			},
+			{
+				Name:   "/give",
+				Value:  "Offer a general thing you own. Your friend has 10 minutes to accept.\n• `/give user:@username thing:horses count:1`",
 				Inline: false,
 			},
 			{

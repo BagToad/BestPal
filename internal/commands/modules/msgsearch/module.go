@@ -9,6 +9,7 @@ import (
 
 	"gamerpal/internal/commands/types"
 	"gamerpal/internal/config"
+	"gamerpal/internal/database"
 	"gamerpal/internal/utils"
 
 	"github.com/bwmarrin/discordgo"
@@ -20,16 +21,22 @@ const exportTimeout = 13 * time.Minute
 // Module provides /search, a moderator export of Discord's guild message search.
 type Module struct {
 	config  *config.Config
+	db      *database.DB
+	session *discordgo.Session
 	running sync.Map // guildID -> struct{}; one export per server at a time to share the search rate limit
 }
 
 // New creates the search module.
 func New(deps *types.Dependencies) *Module {
-	return &Module{config: deps.Config}
+	return &Module{config: deps.Config, db: deps.DB}
 }
 
-// Service returns nil; /search has no background work.
-func (m *Module) Service() types.ModuleService { return nil }
+func (m *Module) Service() types.ModuleService {
+	if m.db == nil {
+		return nil
+	}
+	return m
+}
 
 func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependencies) {
 	m.config = deps.Config

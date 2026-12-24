@@ -28,6 +28,16 @@ type fakeIndex struct {
 	hidden   func(i int) bool
 }
 
+func TestRetirementOnlyMatchesOwnBoard(t *testing.T) {
+	msg := &discordgo.Message{Author: &discordgo.User{ID: "bot"},
+		Embeds:      []*discordgo.MessageEmbed{{Title: "🧩 Community Slide Puzzle"}},
+		Attachments: []*discordgo.MessageAttachment{{Filename: "puzzle.jpg"}}}
+	require.True(t, retiredBoard(msg, "bot"))
+	require.False(t, retiredBoard(msg, "someone-else"))
+	msg.Embeds[0].Title = "Another attachment"
+	require.False(t, retiredBoard(msg, "bot"))
+}
+
 func (f *fakeIndex) search(_ context.Context, _ string, q url.Values) (*searchResponse, error) {
 	if f.notReady > 0 {
 		f.notReady--

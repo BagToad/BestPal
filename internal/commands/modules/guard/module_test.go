@@ -152,7 +152,7 @@ func TestPublicConfigVocabularyMatchesInternalConfig(t *testing.T) {
 	require.Equal(t, string(config.CategoryTrickOrTreat), guard.CategoryTrickOrTreat)
 	require.Equal(t, string(config.CategoryEvents), guard.CategoryEvents)
 	require.Equal(t, string(config.CategoryAdvent), guard.CategoryAdvent)
-	require.Equal(t, string(config.CategorySlidePuzzle), guard.CategorySlidePuzzle)
+	require.Equal(t, string(config.CategoryVending), guard.CategoryVending)
 	require.Equal(t, string(config.CategorySquads), guard.CategorySquads)
 	require.Equal(t, string(config.CategoryMisc), guard.CategoryMisc)
 }

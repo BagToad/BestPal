@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"gamerpal/internal/config"
@@ -33,7 +34,7 @@ type sentMessage struct {
 	msg       *discordgo.MessageSend
 }
 
-type failingStore struct{}
+type failingStore struct{ giftStore }
 
 func (failingStore) GiveScoreItem(string, string, string, int64) (database.GiveResult, error) {
 	return 0, errors.New("boom")
@@ -95,6 +96,7 @@ func newTestModule(t *testing.T, st store) (*Module, *capture) {
 	c := &capture{left: map[string]bool{}}
 	return &Module{
 		config: config.NewMockConfig(nil),
+		now:    time.Now,
 		store:  st,
 		randN:  rand.Int64N,
 		ops: discordOps{
@@ -148,10 +150,10 @@ func countOpt(n float64) *discordgo.ApplicationCommandInteractionDataOption {
 	return &discordgo.ApplicationCommandInteractionDataOption{Name: "count", Type: discordgo.ApplicationCommandOptionInteger, Value: n}
 }
 
-func TestGive_AnnouncesInChannelAndAcksModeratorPrivately(t *testing.T) {
+func TestGrant_AnnouncesInChannelAndAcksModeratorPrivately(t *testing.T) {
 	m, c := newTestModule(t, nil)
 
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(24)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(24)))
 
 	require.Len(t, c.sent, 1)
 	assert.Equal(t, "chan1", c.sent[0].channelID)
@@ -171,11 +173,11 @@ func TestGive_AnnouncesInChannelAndAcksModeratorPrivately(t *testing.T) {
 	assert.Equal(t, int64(24), items[0].Count)
 }
 
-func TestGive_CountDefaultsToOne(t *testing.T) {
+func TestGrant_CountDefaultsToOne(t *testing.T) {
 	m, c := newTestModule(t, nil)
 
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("giraffe")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("giraffe")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("giraffe")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("giraffe")))
 
 	require.Len(t, c.sent, 2)
 	assert.Equal(t, "<@user1> has earned 1 giraffe!", c.sent[0].msg.Content)
@@ -185,21 +187,21 @@ func TestGive_CountDefaultsToOne(t *testing.T) {
 	assert.Equal(t, int64(2), items[0].Count)
 }
 
-func TestGive_HugeCountsUntilTheTotalWouldOverflow(t *testing.T) {
+func TestGrant_HugeCountsUntilTheTotalWouldOverflow(t *testing.T) {
 	m, c := newTestModule(t, nil)
 	const discordMax = 1<<53 - 1
 
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(discordMax)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(discordMax)))
 	require.Len(t, c.sent, 1)
 	assert.Equal(t, "<@user1> has earned 9007199254740991 horses!", c.sent[0].msg.Content)
 
 	_, err := m.store.GiveScoreItem("guild1", "user1", "horses", math.MaxInt64-2*discordMax)
 	require.NoError(t, err)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(discordMax)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(discordMax)))
 	require.Len(t, c.sent, 2, "a give that fits exactly is announced")
 
 	c.edits = nil
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses")))
 	assert.Len(t, c.sent, 2, "overflowing give is not announced")
 	require.Len(t, c.edits, 1)
 	assert.Contains(t, c.edits[0], "too many")
@@ -211,7 +213,7 @@ func TestGive_HugeCountsUntilTheTotalWouldOverflow(t *testing.T) {
 
 func TestTake_AnnouncesLossAndRemovesAtZero(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(5)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(5)))
 	c.responses, c.edits = nil, nil
 
 	m.handleTake(nil, interaction("take", "mod1", userOpt("user1"), thingOpt("Horses"), countOpt(3)))
@@ -240,7 +242,7 @@ func TestTake_AnnouncesLossAndRemovesAtZero(t *testing.T) {
 
 func TestTake_MoreThanHeldOrNotHeldIsNotAnnounced(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(2)))
 	c.edits = nil
 
 	m.handleTake(nil, interaction("take", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(3)))
@@ -262,7 +264,7 @@ func allOpt() *discordgo.ApplicationCommandInteractionDataOption {
 
 func TestTake_AllRemovesEverythingAndAnnouncesTheAmount(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(24)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(24)))
 
 	m.handleTake(nil, interaction("take", "mod1", userOpt("user1"), thingOpt("horses"), allOpt()))
 
@@ -281,7 +283,7 @@ func TestTake_AllRemovesEverythingAndAnnouncesTheAmount(t *testing.T) {
 
 func TestTake_AllWithCountIsRejected(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(24)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(24)))
 	c.responses = nil
 
 	m.handleTake(nil, interaction("take", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2), allOpt()))
@@ -319,28 +321,34 @@ func choiceNames(t *testing.T, c *capture) []string {
 	return names
 }
 
+func grantAutocomplete(opts ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.InteractionCreate {
+	return autocomplete("managethings", &discordgo.ApplicationCommandInteractionDataOption{
+		Name: "grant", Type: discordgo.ApplicationCommandOptionSubCommand, Options: opts,
+	})
+}
+
 func TestAutocomplete_SuggestsOnlyThingsStillHeld(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("Horses"), countOpt(2)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("horses"), countOpt(3)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("giraffe")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("Horses"), countOpt(2)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("horses"), countOpt(3)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("giraffe")))
 
-	m.HandleAutocomplete(nil, autocomplete("give", focusedThing("")))
+	m.HandleAutocomplete(nil, grantAutocomplete(focusedThing("")))
 	assert.Equal(t, []string{"giraffe", "Horses"}, choiceNames(t, c), "one entry per thing, first spelling")
 
-	m.HandleAutocomplete(nil, autocomplete("give", focusedThing("OR")))
+	m.HandleAutocomplete(nil, grantAutocomplete(focusedThing("OR")))
 	assert.Equal(t, []string{"Horses"}, choiceNames(t, c))
 
 	m.handleTake(nil, interaction("take", "mod1", userOpt("user1"), thingOpt("horses"), allOpt()))
 	m.handleTake(nil, interaction("take", "mod1", userOpt("user2"), thingOpt("horses"), allOpt()))
-	m.HandleAutocomplete(nil, autocomplete("give", focusedThing("")))
+	m.HandleAutocomplete(nil, grantAutocomplete(focusedThing("")))
 	assert.Equal(t, []string{"giraffe"}, choiceNames(t, c), "gone once nobody has any")
 }
 
 func TestAutocomplete_TakeSuggestsOnlyThatUsersThings(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("giraffe")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("giraffe")))
 
 	m.HandleAutocomplete(nil, autocomplete("take", userOpt("user1"), focusedThing("")))
 	assert.Equal(t, []string{"horses"}, choiceNames(t, c))
@@ -349,12 +357,12 @@ func TestAutocomplete_TakeSuggestsOnlyThatUsersThings(t *testing.T) {
 	assert.Equal(t, []string{"giraffe", "horses"}, choiceNames(t, c), "server-wide until a user is picked")
 }
 
-func TestAutocomplete_GiveListsRecipientsThingsFirst(t *testing.T) {
+func TestAutocomplete_GrantListsRecipientsThingsFirst(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("apples")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("zebras")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("apples")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("zebras")))
 
-	m.HandleAutocomplete(nil, autocomplete("give", userOpt("user1"), focusedThing("")))
+	m.HandleAutocomplete(nil, grantAutocomplete(userOpt("user1"), focusedThing("")))
 	assert.Equal(t, []string{"zebras", "apples"}, choiceNames(t, c))
 }
 
@@ -378,7 +386,7 @@ func TestMergeSuggestions_DedupesAndCaps(t *testing.T) {
 
 func TestTake_CannotPostInChannelChangesNothing(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(2)))
 	i := interaction("take", "mod1", userOpt("user1"), thingOpt("horses"))
 	i.AppPermissions = discordgo.PermissionViewChannel
 
@@ -400,32 +408,32 @@ func TestTake_SaveFailureDoesNotAnnounce(t *testing.T) {
 	assert.Contains(t, c.edits[0], "Failed to save")
 }
 
-func TestGive_RejectsBlankThingWithoutAnnouncing(t *testing.T) {
+func TestGrant_RejectsBlankThingWithoutAnnouncing(t *testing.T) {
 	m, c := newTestModule(t, nil)
 
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("   ")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("   ")))
 
 	assert.Empty(t, c.sent)
 	require.Len(t, c.responses, 1)
 	assert.Equal(t, discordgo.MessageFlagsEphemeral, c.responses[0].Data.Flags)
 }
 
-func TestGive_SaveFailureDoesNotAnnounce(t *testing.T) {
+func TestGrant_SaveFailureDoesNotAnnounce(t *testing.T) {
 	m, c := newTestModule(t, failingStore{})
 
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(2)))
 
 	assert.Empty(t, c.sent)
 	require.Len(t, c.edits, 1)
 	assert.Contains(t, c.edits[0], "Failed to save")
 }
 
-func TestGive_CannotPostInChannelSavesNothing(t *testing.T) {
+func TestGrant_CannotPostInChannelSavesNothing(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	i := interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2))
+	i := thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(2))
 	i.AppPermissions = discordgo.PermissionViewChannel
 
-	m.handleGive(nil, i)
+	m.handleThings(nil, i)
 
 	assert.Empty(t, c.sent)
 	require.Len(t, c.responses, 1)
@@ -435,25 +443,25 @@ func TestGive_CannotPostInChannelSavesNothing(t *testing.T) {
 	assert.Empty(t, items)
 }
 
-func TestGive_InThreadNeedsThreadSendPermission(t *testing.T) {
+func TestGrant_InThreadNeedsThreadSendPermission(t *testing.T) {
 	m, c := newTestModule(t, nil)
 	s := &discordgo.Session{State: discordgo.NewState()}
 	require.NoError(t, s.State.GuildAdd(&discordgo.Guild{ID: "guild1"}))
 	require.NoError(t, s.State.ChannelAdd(&discordgo.Channel{ID: "chan1", GuildID: "guild1", Type: discordgo.ChannelTypeGuildPublicThread}))
 
-	m.handleGive(s, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2)))
+	m.handleThings(s, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(2)))
 	assert.Empty(t, c.sent, "SendMessages alone is not enough in a thread")
 
-	i := interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2))
+	i := thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(2))
 	i.AppPermissions = discordgo.PermissionViewChannel | discordgo.PermissionSendMessagesInThreads
-	m.handleGive(s, i)
+	m.handleThings(s, i)
 	assert.Len(t, c.sent, 1)
 }
 
-func TestGive_CountedGiveStacksAndAnnouncesTheAmountGiven(t *testing.T) {
+func TestGrant_CountedGrantStacksAndAnnouncesTheAmountGiven(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(20)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("Horses"), countOpt(4)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(20)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("Horses"), countOpt(4)))
 
 	require.Len(t, c.sent, 2)
 	assert.Equal(t, "<@user1> has earned 4 Horses!", c.sent[1].msg.Content)
@@ -463,11 +471,11 @@ func TestGive_CountedGiveStacksAndAnnouncesTheAmountGiven(t *testing.T) {
 	assert.Equal(t, int64(24), items[0].Count)
 }
 
-func TestGive_AnnounceFailureTellsModeratorItWasSaved(t *testing.T) {
+func TestGrant_AnnounceFailureTellsModeratorItWasSaved(t *testing.T) {
 	m, c := newTestModule(t, nil)
 	c.sendErr = errors.New("missing access")
 
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(2)))
 
 	require.Len(t, c.edits, 1)
 	assert.Contains(t, c.edits[0], "Saved")
@@ -476,11 +484,11 @@ func TestGive_AnnounceFailureTellsModeratorItWasSaved(t *testing.T) {
 	assert.Len(t, items, 1)
 }
 
-func TestGive_NoDatabase(t *testing.T) {
+func TestGrant_NoDatabase(t *testing.T) {
 	m, c := newTestModule(t, nil)
 	m.store = nil
 
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses")))
 
 	assert.Empty(t, c.sent)
 	require.Len(t, c.responses, 1)
@@ -489,9 +497,9 @@ func TestGive_NoDatabase(t *testing.T) {
 
 func TestScore_ListsThingsForRequestedUserWithoutPinging(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(24)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("giraffe")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("cans of eggs"), countOpt(3)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(24)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("giraffe")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("cans of eggs"), countOpt(3)))
 	c.responses = nil
 
 	m.handleScore(nil, interaction("score", "someone", userOpt("user1")))
@@ -559,11 +567,11 @@ func TestBuildScoreMessage_ExactFitHasNoOverflowNote(t *testing.T) {
 
 func TestLeaderboard_RanksHoldersPubliclyWithoutPinging(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("Horses"), countOpt(5)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("horses"), countOpt(24)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user3"), thingOpt("horses"), countOpt(5)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user4"), thingOpt("horses"), countOpt(1)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user4"), thingOpt("giraffe"), countOpt(99)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("Horses"), countOpt(5)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("horses"), countOpt(24)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user3"), thingOpt("horses"), countOpt(5)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user4"), thingOpt("horses"), countOpt(1)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user4"), thingOpt("giraffe"), countOpt(99)))
 	c.responses = nil
 
 	m.handleLeaderboard(nil, interaction("leaderboard", "someone", thingOpt("HORSES")))
@@ -581,7 +589,7 @@ func TestLeaderboard_RanksHoldersPubliclyWithoutPinging(t *testing.T) {
 func TestLeaderboard_ShowsTopTen(t *testing.T) {
 	m, c := newTestModule(t, nil)
 	for n := 1; n <= 12; n++ {
-		m.handleGive(nil, interaction("give", "mod1", userOpt(fmt.Sprintf("user%02d", n)), thingOpt("horses"), countOpt(float64(n))))
+		m.handleThings(nil, thingsCmd("grant", userOpt(fmt.Sprintf("user%02d", n)), thingOpt("horses"), countOpt(float64(n))))
 	}
 	c.responses = nil
 
@@ -595,7 +603,7 @@ func TestLeaderboard_ShowsTopTen(t *testing.T) {
 
 func TestLeaderboard_NobodyHasIt(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses")))
 	m.handleTake(nil, interaction("take", "mod1", userOpt("user1"), thingOpt("horses"), allOpt()))
 	c.responses = nil
 
@@ -616,8 +624,8 @@ func TestLeaderboard_LoadFailureIsEphemeral(t *testing.T) {
 
 func TestAutocomplete_LeaderboardSuggestsServerWide(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("giraffe")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("giraffe")))
 
 	m.HandleAutocomplete(nil, autocomplete("leaderboard", focusedThing("")))
 
@@ -627,9 +635,9 @@ func TestAutocomplete_LeaderboardSuggestsServerWide(t *testing.T) {
 func TestLeaderboard_ShowsCallersRankBelowTopTen(t *testing.T) {
 	m, c := newTestModule(t, nil)
 	for n := 1; n <= 12; n++ {
-		m.handleGive(nil, interaction("give", "mod1", userOpt(fmt.Sprintf("user%02d", n)), thingOpt("horses"), countOpt(float64(n+10))))
+		m.handleThings(nil, thingsCmd("grant", userOpt(fmt.Sprintf("user%02d", n)), thingOpt("horses"), countOpt(float64(n+10))))
 	}
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user13"), thingOpt("horses"), countOpt(11)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user13"), thingOpt("horses"), countOpt(11)))
 	c.responses = nil
 
 	m.handleLeaderboard(nil, interaction("leaderboard", "user13", thingOpt("horses")))
@@ -645,7 +653,7 @@ func TestLeaderboard_ShowsCallersRankBelowTopTen(t *testing.T) {
 func TestLeaderboard_PurgesMembersWhoLeft(t *testing.T) {
 	m, c := newTestModule(t, nil)
 	for n := 1; n <= 12; n++ {
-		m.handleGive(nil, interaction("give", "mod1", userOpt(fmt.Sprintf("user%02d", n)), thingOpt("horses"), countOpt(float64(n))))
+		m.handleThings(nil, thingsCmd("grant", userOpt(fmt.Sprintf("user%02d", n)), thingOpt("horses"), countOpt(float64(n))))
 	}
 	c.responses = nil
 
@@ -680,8 +688,8 @@ func TestLeaderboard_PurgesMembersWhoLeft(t *testing.T) {
 
 func TestOnGuildMemberRemove_ForgetsThingsOnlyTheyHeld(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("zebras")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("zebras")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("horses")))
 
 	m.OnGuildMemberRemove(nil, &discordgo.GuildMemberRemove{Member: &discordgo.Member{GuildID: "guild1", User: &discordgo.User{ID: "user1"}}})
 	c.responses = nil
@@ -695,7 +703,7 @@ func TestOnGuildMemberRemove_ForgetsThingsOnlyTheyHeld(t *testing.T) {
 
 func TestLeaderboard_EveryoneLeft(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses")))
 	c.left["user1"] = true
 	c.responses = nil
 
@@ -705,9 +713,11 @@ func TestLeaderboard_EveryoneLeft(t *testing.T) {
 }
 
 func thingsCmd(sub string, opts ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.InteractionCreate {
-	return interaction("managethings", "mod1", &discordgo.ApplicationCommandInteractionDataOption{
+	i := interaction("managethings", "mod1", &discordgo.ApplicationCommandInteractionDataOption{
 		Name: sub, Type: discordgo.ApplicationCommandOptionSubCommand, Options: opts,
 	})
+	i.Member.Permissions = discordgo.PermissionBanMembers
+	return i
 }
 
 func toOpt(name string) *discordgo.ApplicationCommandInteractionDataOption {
@@ -716,9 +726,9 @@ func toOpt(name string) *discordgo.ApplicationCommandInteractionDataOption {
 
 func TestThings_RenameMergesAndIsPrivate(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("hroses"), countOpt(2)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("hroses"), countOpt(3)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("horses"), countOpt(10)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("hroses"), countOpt(2)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("hroses"), countOpt(3)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("horses"), countOpt(10)))
 	c.sent, c.responses = nil, nil
 
 	m.handleThings(nil, thingsCmd("rename", thingOpt("hroses"), toOpt("Horses")))
@@ -738,9 +748,9 @@ func TestThings_RenameMergesAndIsPrivate(t *testing.T) {
 
 func TestThings_WipeRemovesFromEveryoneAndAutocomplete(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("hroses")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("Hroses"), countOpt(4)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("giraffe")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("hroses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("Hroses"), countOpt(4)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("giraffe")))
 	c.sent, c.responses = nil, nil
 
 	m.handleThings(nil, thingsCmd("wipe", thingOpt("HROSES")))
@@ -750,7 +760,7 @@ func TestThings_WipeRemovesFromEveryoneAndAutocomplete(t *testing.T) {
 	assert.Equal(t, discordgo.MessageFlagsEphemeral, c.responses[0].Data.Flags)
 	assert.Equal(t, "✅ Wiped HROSES from 2 people.", c.responses[0].Data.Content)
 
-	m.HandleAutocomplete(nil, autocomplete("give", focusedThing("")))
+	m.HandleAutocomplete(nil, grantAutocomplete(focusedThing("")))
 	assert.Equal(t, []string{"giraffe"}, choiceNames(t, c))
 
 	m.handleThings(nil, thingsCmd("wipe", thingOpt("hroses")))
@@ -772,8 +782,8 @@ func TestThings_FailureIsPrivate(t *testing.T) {
 
 func TestAutocomplete_ThingsSubcommandSuggestsServerWide(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("giraffe")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("giraffe")))
 
 	i := autocomplete("managethings", &discordgo.ApplicationCommandInteractionDataOption{
 		Name: "wipe", Type: discordgo.ApplicationCommandOptionSubCommand,
@@ -812,9 +822,9 @@ func TestPullFromHat(t *testing.T) {
 
 func TestThingsHat_PullsPublicly(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("Horses"), countOpt(2)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("horses")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("cookies")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("Horses"), countOpt(2)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("cookies")))
 	c.responses = nil
 	m.randN = seqRand(1, 0, 1)
 
@@ -845,7 +855,7 @@ func collectionOpt(name string) *discordgo.ApplicationCommandInteractionDataOpti
 // seedCollections gives user1 general horses and holiday Wet Mittens.
 func seedCollections(t *testing.T, m *Module) {
 	t.Helper()
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(2)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(2)))
 	db := m.store.(*database.DB)
 	_, err := db.GiveScoreItemInCollection("guild1", "user1", "Holiday 2026", "Wet Mitten", 3)
 	require.NoError(t, err)

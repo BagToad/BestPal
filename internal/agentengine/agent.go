@@ -235,6 +235,47 @@ func (a *Agent) run(ctx context.Context, client *copilot.Client, prompt string, 
 	return strings.TrimSpace(data.Content), nil
 }
 
+// RequestDraft runs a one-shot module task, isolated from the mention
+// assistant, its guidance, caller registry and tools.
+func (a *Agent) RequestDraft(ctx context.Context, instructions string, tools []copilot.Tool) (string, error) {
+	a.clientMu.Lock()
+	client := a.client
+	a.clientMu.Unlock()
+	if client == nil || len(tools) == 0 {
+		return "", fmt.Errorf("draft session unavailable")
+	}
+	names := make([]string, len(tools))
+	for i, t := range tools {
+		names[i] = t.Name
+	}
+	session, err := client.CreateSession(ctx, &copilot.SessionConfig{
+		ClientName: "bestpal-draft", Model: a.cfg.GetCopilotAgentModel(), Tools: tools, AvailableTools: names,
+		SystemMessage:       &copilot.SystemMessageConfig{Mode: "replace", Content: instructions},
+		OnPermissionRequest: rejectAllPermissions, InfiniteSessions: &copilot.InfiniteSessionConfig{Enabled: new(false)},
+		EnableSessionTelemetry: new(false),
+	})
+	if err != nil {
+		return "", fmt.Errorf("create draft session: %w", err)
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := client.DeleteSession(cleanup, session.SessionID); err != nil {
+			a.cfg.Logger.Error("agent: failed to remove temporary draft session")
+		}
+	}()
+	event, err := session.SendAndWait(ctx, copilot.MessageOptions{Prompt: "Prepare the requested draft now. Return only the JSON object."})
+	if err != nil {
+		return "", err
+	}
+	if event != nil {
+		if msg, ok := event.Data.(*copilot.AssistantMessageData); ok && msg != nil {
+			return strings.TrimSpace(msg.Content), nil
+		}
+	}
+	return "", fmt.Errorf("no draft returned")
+}
+
 // stripMention removes <@id> and <@!id> tokens for botID and trims
 // whitespace. Mentions of other users are left intact.
 func stripMention(content, botID string) string {

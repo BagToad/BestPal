@@ -129,8 +129,11 @@ func TestFridayRestockNeedsAdminApproval(t *testing.T) {
 			}
 			rows = append(rows, map[string]any{"code": item.Code, "name": item.Name, "stock": item.Stock, "price": price, "reason": "Includes the bun."})
 		}
-		payload, err := json.Marshal(map[string]any{"shelves": rows, "modifier": ""})
-		return string(payload), err
+		result, err := tools[1].Handler(copilot.ToolInvocation{ToolName: "submit_restock", Arguments: map[string]any{"shelves": rows, "modifier": ""}})
+		if err != nil || result.ResultType != "success" {
+			return "", fmt.Errorf("submission failed: %v %s", err, result.TextResultForLLM)
+		}
+		return "Draft ready.", nil
 	}
 	require.NoError(t, m.tick())
 	require.Eventually(t, func() bool {
@@ -238,6 +241,8 @@ func TestEachDraftReadsIdeasOnceAndReportsOnlyFilteredCounts(t *testing.T) {
 		}
 		if attempts == 1 {
 			rows[0]["reason"] = strings.Repeat("a", 101)
+		} else if attempts == 3 {
+			rows[0]["pinned"] = false
 		}
 		b, err := json.Marshal(map[string]any{"shelves": rows})
 		return string(b), err
@@ -245,7 +250,7 @@ func TestEachDraftReadsIdeasOnceAndReportsOnlyFilteredCounts(t *testing.T) {
 	for n := 1; n <= 2; n++ {
 		st.Proposal, err = m.buildProposal(t.Context(), "1", st)
 		require.NoError(t, err)
-		require.Equal(t, n+1, attempts, "one extra attempt for the overlong explanation")
+		require.Equal(t, 2*n, attempts, "one retry for each invalid order")
 		require.Equal(t, 5*n, pages)
 		st.ChangeReview("ready")
 		summary := reviewMessage(st).Embeds[0].Fields[0]

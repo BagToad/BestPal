@@ -236,7 +236,8 @@ func (a *Agent) run(ctx context.Context, client *copilot.Client, prompt string, 
 }
 
 // RequestDraft runs a one-shot module task, isolated from the mention
-// assistant, its guidance, caller registry and tools.
+// assistant, its guidance, caller registry and tools. A submission can arrive
+// through a tool without a final text message. The module validates the draft.
 func (a *Agent) RequestDraft(ctx context.Context, instructions string, tools []copilot.Tool) (string, error) {
 	a.clientMu.Lock()
 	client := a.client
@@ -264,16 +265,17 @@ func (a *Agent) RequestDraft(ctx context.Context, instructions string, tools []c
 			a.cfg.Logger.Error("agent: failed to remove temporary draft session")
 		}
 	}()
-	event, err := session.SendAndWait(ctx, copilot.MessageOptions{Prompt: "Prepare the requested draft now. Return only the JSON object."})
+	event, err := session.SendAndWait(ctx, copilot.MessageOptions{Prompt: "Prepare the requested draft now. Follow the submission instructions using the provided tools."})
 	if err != nil {
 		return "", err
 	}
-	if event != nil {
-		if msg, ok := event.Data.(*copilot.AssistantMessageData); ok && msg != nil {
-			return strings.TrimSpace(msg.Content), nil
-		}
+	if event == nil {
+		return "", nil
 	}
-	return "", fmt.Errorf("no draft returned")
+	if msg, ok := event.Data.(*copilot.AssistantMessageData); ok && msg != nil {
+		return strings.TrimSpace(msg.Content), nil
+	}
+	return "", fmt.Errorf("unexpected draft event %T", event.Data)
 }
 
 // stripMention removes <@id> and <@!id> tokens for botID and trims

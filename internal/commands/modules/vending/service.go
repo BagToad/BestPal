@@ -1,6 +1,7 @@
 package vending
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -132,7 +133,7 @@ func (m *Module) tick() error {
 		}
 	} else if st.BuildingSince != 0 && now.Unix()-st.BuildingSince > 180 {
 		// A process may have gone away between claiming the job and publishing it.
-		if err := m.finishProposal(guild, st.ReviewKey, nil); err != nil {
+		if err := m.finishProposal(guild, st.ReviewKey, nil, context.DeadlineExceeded); err != nil {
 			return err
 		}
 	}
@@ -355,7 +356,9 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 			} else if p.Ideas != nil {
 				embed.Fields = append(embed.Fields, ideaSummary(p))
 			}
-			if st.ReviewStatus == "failed" {
+			if st.ReviewStatus == "invalid-order" {
+				lines = append(lines, "Lilly's new order didn't pass the restock checks. The previous draft is still here.")
+			} else if st.ReviewStatus == "failed" {
 				lines = append(lines, "Lilly couldn't replace this proposal. The previous draft is still here.")
 			}
 			lines = append(lines, note)
@@ -397,6 +400,8 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 				embed.Description = "Proposal rejected. "
 			case "invalidated":
 				embed.Description = "Things or settings changed. Request a fresh proposal. "
+			case "invalid-order":
+				embed.Description = "Lilly couldn't submit a valid six-shelf order. Ask Lilly again or build one manually. "
 			default:
 				embed.Description = "Lilly couldn't finish the proposal. "
 			}

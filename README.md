@@ -109,6 +109,11 @@ a proposal she reads up to 500 recent messages per selected ideas channel
 from the past seven days. The review shows how many passed the filters
 per channel and flags channels she couldn't read.
 
+Lilly submits all six shelves together. She can correct an invalid order
+before it reaches review. If there is still no valid order, the bot retries
+once with the same stock report and chat sample. A failed replacement
+leaves the previous draft available.
+
 Lilly can bring back any eligible general thing that members hold, even
 if nobody mentioned it this week. Buying the same thing adds to your
 existing `/score` and `/leaderboard` count. Lilly can also invent one

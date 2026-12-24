@@ -322,7 +322,7 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	require.Error(t, err)
 	rows[2]["price"] = 1
 	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
-		require.Len(t, tools, 1)
+		require.Len(t, tools, 2)
 		require.Equal(t, "stock_report", tools[0].Name)
 		result, err := tools[0].Handler(copilot.ToolInvocation{ToolName: "stock_report", Arguments: map[string]any{}})
 		require.NoError(t, err)
@@ -331,6 +331,115 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	}
 	_, err = m.buildProposal(context.Background(), "1", st)
 	require.NoError(t, err)
+}
+
+func TestStructuredOrderCanBeCorrectedBeforeReview(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	st.Items[0].Pinned = true
+	calls := 0
+	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
+		calls++
+		require.Len(t, tools, 2)
+		stock, submit := tools[0], tools[1]
+		require.Equal(t, "submit_restock", submit.Name)
+		require.True(t, submit.SkipPermission)
+		schema, err := json.Marshal(submit.Parameters)
+		require.NoError(t, err)
+		require.Contains(t, string(schema), `"minItems":6`)
+		require.Contains(t, string(schema), `"maxItems":6`)
+		rows := orderRows(stockReport(st, nil))
+		send := func() copilot.ToolResult {
+			t.Helper()
+			result, err := submit.Handler(copilot.ToolInvocation{ToolName: submit.Name, Arguments: map[string]any{"modifier": "", "shelves": rows}})
+			require.NoError(t, err)
+			return result
+		}
+		require.Equal(t, "failure", send().ResultType, "an order cannot precede the stock report")
+		_, err = stock.Handler(copilot.ToolInvocation{ToolName: stock.Name, Arguments: map[string]any{}})
+		require.NoError(t, err)
+		rows[0]["name"] = "another item"
+		rejected := send()
+		require.Equal(t, "failure", rejected.ResultType)
+		require.Contains(t, rejected.TextResultForLLM, "A1 is pinned")
+		rows[0]["name"] = st.Items[0].Name
+		rows[1]["stock"] = 5
+		rows[2]["empty"] = true
+		require.Equal(t, "success", send().ResultType)
+		rows[1]["stock"] = 2
+		require.Contains(t, send().TextResultForLLM, "Already received")
+		return "Draft ready.", nil
+	}
+	p, err := m.buildProposal(t.Context(), "1", st)
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
+	require.Equal(t, 5, p.Items[1].Stock)
+	require.True(t, p.Items[2].Skipped)
+	unchanged, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Nil(t, unchanged.Proposal)
+	require.Equal(t, 4, unchanged.Items[1].Stock)
+}
+
+func TestInvalidOrdersStopAfterOneRetry(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	rows := orderRows(stockReport(st, nil))
+	calls := 0
+	m.ask = func(_ context.Context, prompt string, tools []copilot.Tool) (string, error) {
+		calls++
+		require.NotContains(t, prompt, "private text")
+		_, err := tools[0].Handler(copilot.ToolInvocation{Arguments: map[string]any{}})
+		require.NoError(t, err)
+		for _, bad := range [][]map[string]any{rows[:5], append(rows, rows[0])} {
+			_, err = tools[1].Handler(copilot.ToolInvocation{Arguments: map[string]any{"shelves": bad}})
+			require.ErrorContains(t, err, "expected six shelves")
+		}
+		if calls == 1 {
+			return `{"shelves":[],"private text":1}`, nil
+		}
+		require.Contains(t, prompt, "unexpected order fields")
+		return "private text", nil
+	}
+	p, err := m.buildProposal(t.Context(), "1", st)
+	require.Nil(t, p)
+	require.ErrorIs(t, err, errInvalidDraft)
+	require.NotContains(t, err.Error(), "private text")
+	require.Equal(t, 2, calls)
+
+	previous := starter(st)
+	require.NoError(t, m.db.UpdateVending("1", func(cur *database.VendingMachine) error {
+		cur.BuildingSince = friday.Unix()
+		cur.Proposal = &previous
+		return nil
+	}))
+	require.NoError(t, m.finishProposal("1", st.ReviewKey, p, err))
+	after, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Equal(t, &previous, after.Proposal)
+	require.Equal(t, st.Items, after.Items)
+	require.Contains(t, reviewMessage(after).Embeds[0].Description, "previous draft is still here")
+	after.Proposal = nil
+	require.Contains(t, reviewMessage(after).Embeds[0].Description, "valid six-shelf order")
+}
+
+func TestDirectOrderRequiresExactlyOneObject(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	r := stockReport(st, nil)
+	body, err := json.Marshal(map[string]any{"shelves": orderRows(r)})
+	require.NoError(t, err)
+	for _, fence := range []string{"```json", "```JSON", "```"} {
+		_, err = parseProposal(fence+"\n"+string(body)+"\n```", st, r)
+		require.NoError(t, err)
+	}
+	for _, bad := range []string{string(body) + string(body), "Order: " + string(body), string(body) + " after", strings.Replace(string(body), `"stock":4`, `"stock":"4"`, 1)} {
+		_, err = parseProposal(bad, st, r)
+		require.Error(t, err)
+	}
 }
 
 func TestProposalUsesAllGeneralThingsAndRotatesASellout(t *testing.T) {

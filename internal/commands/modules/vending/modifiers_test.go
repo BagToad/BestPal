@@ -150,14 +150,14 @@ func TestModifierLastsOneDeliveryButThePurchaseIsReal(t *testing.T) {
 	p, err := parseProposal(raw(mod.Name), st, r)
 	require.NoError(t, err, "weekly variants do not require chat history or replaceable shelves")
 	st.Proposal = p
-	require.ErrorIs(t, approve(&st, "9", friday), database.ErrVendingStale)
+	require.ErrorIs(t, approve(&st, "9", friday, false), database.ErrVendingStale)
 	require.Equal(t, "horse", st.Items[0].Name)
 	require.NoError(t, m.db.BeginRestock("1", st.Next, st.Next+7*86400, st.Next))
 	m.now = func() time.Time { return time.Unix(st.Next+1, 0) }
 	require.NoError(t, m.db.UpdateVending("1", func(cur *database.VendingMachine) error {
 		require.Equal(t, &mod, cur.NextModifier)
 		cur.Proposal = p
-		return approve(cur, "9", m.now())
+		return approve(cur, "9", m.now(), false)
 	}))
 	active, err := m.db.Vending("1")
 	require.NoError(t, err)
@@ -173,7 +173,7 @@ func TestModifierLastsOneDeliveryButThePurchaseIsReal(t *testing.T) {
 	require.NoError(t, m.db.UpdateVending("1", func(cur *database.VendingMachine) error {
 		next := starter(*cur)
 		cur.Proposal = &next
-		return approve(cur, "9", time.Unix(active.Next+1, 0))
+		return approve(cur, "9", time.Unix(active.Next+1, 0), false)
 	}))
 	normal, err := m.db.Vending("1")
 	require.NoError(t, err)
@@ -208,7 +208,7 @@ func TestAutomaticModifiersRespectCooldownAndOneOffSkip(t *testing.T) {
 	st.Waiting = true
 	draft := starter(st)
 	st.Proposal = &draft
-	require.NoError(t, approve(&st, "9", friday))
+	require.NoError(t, approve(&st, "9", friday, false))
 	require.Nil(t, st.Modifier)
 	require.NotEmpty(t, stockReport(st, nil).Modifiers)
 }

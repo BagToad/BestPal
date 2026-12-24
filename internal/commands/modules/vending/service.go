@@ -327,7 +327,7 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 	var buttons []discordgo.MessageComponent
 	note := "Out of order until approved."
 	if !st.Waiting {
-		note = fmt.Sprintf("Preview only. Restock <t:%d:R>.", st.Next)
+		note = fmt.Sprintf("Early preview. Next scheduled restock <t:%d:R>.", st.Next)
 	}
 	switch st.ReviewStatus {
 	case "approved":

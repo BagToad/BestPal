@@ -378,8 +378,9 @@ func (m *Module) finishProposal(guild, key string, p *database.VendingProposal) 
 	return err
 }
 
-func approve(st *database.VendingMachine, user string, now time.Time) error {
-	if st.Proposal == nil || !st.Waiting || st.BuildingSince != 0 || now.Unix() >= st.Next {
+func approve(st *database.VendingMachine, user string, now time.Time, force bool) error {
+	// Scheduled approvals require a pending delivery; only early previews can be forced.
+	if st.Proposal == nil || st.Waiting == force || st.BuildingSince != 0 || now.Unix() >= st.Next {
 		return database.ErrVendingStale
 	}
 	p := *st.Proposal
@@ -393,7 +394,7 @@ func approve(st *database.VendingMachine, user string, now time.Time) error {
 		st.WeeksSinceModifier = 0
 	}
 	st.Waiting = false
-	st.ExcludeSales = st.Maintenance || st.LastPay == 0
+	st.ExcludeSales = force || st.Maintenance || st.LastPay == 0
 	st.ReviewedBy = user
 	st.Proposal = nil
 	st.ChangeReview("approved")

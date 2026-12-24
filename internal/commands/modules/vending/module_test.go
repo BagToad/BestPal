@@ -43,7 +43,7 @@ func testMachine(t *testing.T) *Module {
 		p := starter(*st)
 		st.Proposal = &p
 		st.ChangeReview("ready")
-		return approve(st, "9", friday)
+		return approve(st, "9", friday, false)
 	}))
 	return m
 }

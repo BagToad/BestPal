@@ -254,7 +254,67 @@ func TestEachDraftReadsIdeasOnceAndReportsOnlyFilteredCounts(t *testing.T) {
 	}
 }
 
-func TestManualProposalCannotChangeLivePrices(t *testing.T) {
+func TestForceRestockDeliversTheEditedPreviewWithoutAWeeklyPayout(t *testing.T) {
+	m := testMachine(t)
+	get := func() database.VendingMachine {
+		st, err := m.db.Vending("1")
+		require.NoError(t, err)
+		return st
+	}
+	click := func(action string) *data {
+		out, err := dispatch(m, component("9", action, true))
+		require.NoError(t, err)
+		return out
+	}
+	initial := get()
+	wallet := database.Wallet{Bonus: 2}
+	require.NoError(t, m.db.AdjustWallet(database.WalletEntry{ID: "adjust", Guild: "1", User: "7", Actor: "9",
+		Reason: "Bonus balance", Created: friday.Unix()}, database.Wallet{Regular: 1}, wallet, false, initial.Next))
+	quote, err := dispatch(m, component("7", "pick:"+initial.SaleKey, false, "A2"))
+	require.NoError(t, err)
+	choice, err := dispatch(m, component("9", "queue:"+initial.ReviewKey, true, "use:Factory Seconds"))
+	require.NoError(t, err)
+	click(firstButton(choice))
+	click("manual:" + get().ReviewKey)
+	draft := get()
+	_, err = m.submitShelf(component("9", "", true), draft, "save-draft", draft.ReviewKey+":A2", answers{
+		"stock": {"3"}, "name": {"inside-out hotdog"}, "price": {"2"}, "colour": {"Gold"},
+	})
+	require.NoError(t, err)
+	edited := get()
+	view := click("next")
+	force := view.Components[len(view.Components)-1].(discordgo.ActionsRow).Components[0].(discordgo.Button)
+	require.Equal(t, "Force restock", force.Label)
+	action := strings.TrimPrefix(force.CustomID, prefix)
+	denied, err := dispatch(m, component("7", action, false))
+	require.NoError(t, err)
+	require.Contains(t, denied.Content, "Administrator")
+	confirm := click(action)
+	require.Contains(t, confirm.Content, "Factory Seconds")
+	require.Equal(t, edited, get(), "asking for confirmation must not change the machine")
+	commit := firstButton(confirm)
+	require.Contains(t, click(commit).Content, "Sales are open")
+
+	after := get()
+	require.Equal(t, fill(*edited.Proposal), after.Items)
+	require.Equal(t, edited.Proposal.Modifier, after.Modifier)
+	require.Nil(t, after.Proposal)
+	require.Nil(t, after.NextModifier)
+	require.Equal(t, "9", after.ReviewedBy)
+	require.True(t, after.ExcludeSales, "a partial week isn't a normal sales sample")
+	require.Equal(t, initial.Next, after.Next)
+	require.Equal(t, initial.LastPay, after.LastPay)
+	require.Equal(t, initial.Unspent, after.Unspent)
+	current, err := m.db.VendingWallet("1", "7")
+	require.NoError(t, err)
+	require.Equal(t, wallet, current)
+	_, err = dispatch(m, component("7", firstButton(quote), false))
+	require.ErrorIs(t, err, database.ErrVendingStale)
+	_, err = dispatch(m, component("9", commit, true))
+	require.ErrorIs(t, err, database.ErrVendingStale)
+}
+
+func TestEarlyRestockConfirmationCannotOutliveThePreview(t *testing.T) {
 	m := testMachine(t)
 	st, err := m.db.Vending("1")
 	require.NoError(t, err)
@@ -268,21 +328,39 @@ func TestManualProposalCannotChangeLivePrices(t *testing.T) {
 	reply, err := dispatch(m, component("9", "approve:"+st.ReviewKey, true))
 	require.NoError(t, err)
 	require.Contains(t, reply.Content, "preview")
-	require.NoError(t, m.db.UpdateVending("1", func(cur *database.VendingMachine) error {
-		cur.Waiting = true
-		return nil
-	}))
+	confirm, err := dispatch(m, component("9", "force:"+st.ReviewKey, true))
+	require.NoError(t, err)
 	admin := component("9", "", true)
 	response, err := m.submitShelf(admin, st, "save-draft", st.ReviewKey+":A2", answers{
 		"stock": {"3"}, "name": {"hotdog"}, "price": {"2"}, "colour": {"Pink"},
 	})
 	require.NoError(t, err)
 	require.Contains(t, response.Embeds[0].Description, "2 coins")
-	stale, err := dispatch(m, component("9", "approve:"+st.ReviewKey, true))
+	stale, err := dispatch(m, component("9", firstButton(confirm), true))
 	require.NoError(t, err)
 	require.Contains(t, stale.Content, "proposal changed")
 	st, err = m.db.Vending("1")
 	require.NoError(t, err)
 	require.Equal(t, 1, st.Items[1].Price)
 	require.Equal(t, 2, st.Proposal.Items[1].Price)
+
+	m.now = func() time.Time { return time.Unix(st.Next-60, 0) }
+	confirm, err = dispatch(m, component("9", "force:"+st.ReviewKey, true))
+	require.NoError(t, err)
+	m.now = func() time.Time { return time.Unix(st.Next, 0) }
+	stale, err = dispatch(m, component("9", firstButton(confirm), true))
+	require.NoError(t, err)
+	require.Contains(t, stale.Content, "proposal changed")
+}
+
+func TestForcedRestockPreservesMaintenance(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	st.Maintenance = true
+	p := starter(st)
+	st.Proposal = &p
+	require.NoError(t, approve(&st, "9", friday, true))
+	require.True(t, st.Maintenance)
+	require.True(t, st.Closed(friday))
 }

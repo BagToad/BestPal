@@ -117,15 +117,20 @@ Administrators can turn automatic modifiers on or off in **Settings >
 Restock rules** and set the number of normal weeks between them. Under
 **Next delivery**, leave the choice to Lilly, skip a restock's modifier
 or queue a specific prompt, even with automatic selection off. A queued
-choice survives retries. It applies once, on approval, not midweek.
+choice survives retries. It applies once, when the restock is approved.
 The next delivery starts from the normal shelves. Bought variants like
 `sticky horse` stay in `/score` and can be given away with `/give`.
 
-Approval applies stock and prices together.
-An early proposal is a preview only. If Lilly is unavailable, retry or
-build the restock manually. Prices stay fixed until delivery. Maintenance
-is independent: ending it never bypasses approval, and approval won't
-reopen a machine still under maintenance.
+To deliver an early preview, open `/vending manage` > **Next delivery**,
+review the shelves, then select **Force restock** > **Restock now**.
+This applies that exact preview immediately, including edits and any
+modifier. It doesn't change balances, pay an allowance or move the next
+scheduled restock. Lilly still prepares a fresh proposal at the scheduled
+time.
+
+If Lilly is unavailable, retry or build the restock manually. Maintenance
+is independent: ending it never bypasses approval, and neither a scheduled
+nor a forced restock reopens a machine still under maintenance.
 
 `/give user:@friend thing:hotdog` posts an offer after private confirmation.
 Only the recipient can accept or pass. Only the sender can withdraw.

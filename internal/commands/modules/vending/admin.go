@@ -109,7 +109,7 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		if st.Proposal != nil {
 			return preview(st)
 		}
-		text := "Prepare a preview. Stock and prices can't change before restock."
+		text := "Prepare a preview. You can force a restock after reviewing it."
 		if st.Waiting {
 			text = "Out of order until an admin approves a restock."
 		}
@@ -157,7 +157,7 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		return m.liveAction(i, st, action, arg)
 	}
 	if arg != st.ReviewKey || st.BuildingSince != 0 {
-		if action == "approve" || action == "review" || action == "retry" || action == "reject" {
+		if action == "approve" || action == "force" || action == "review" || action == "retry" || action == "reject" {
 			return message("The proposal changed. Review the current one.", row(secondary("next", "Review changes"))), nil
 		}
 		return nil, database.ErrVendingStale
@@ -198,28 +198,27 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 			})
 			return message("Proposal rejected. No stock or prices changed."), err
 		}), nil
-	case "approve":
-		if !st.Waiting {
-			return message("This is a preview. Approval opens at restock time."), nil
+	case "approve", "force":
+		force := action == "force"
+		if !st.Waiting && !force {
+			return message("This is a preview. Use Force restock to apply it early."), nil
+		}
+		if st.Waiting && force {
+			return nil, database.ErrVendingStale
 		}
 		if err := validate(*st.Proposal, st.Settings); err != nil {
 			return message("Can't approve: "+err.Error()+".", row(secondary("next", "Review changes"))), nil
 		}
-		var note string
-		err := m.changeDraft(guild, arg, func(cur *database.VendingMachine) error {
-			if err := approve(cur, user, m.now()); err != nil {
-				return err
-			}
-			note = "Restocked. Sales are open."
-			if cur.Maintenance {
-				note = "Restocked. Still out of order until maintenance ends."
-			}
-			return nil
-		})
-		if errors.Is(err, database.ErrVendingStale) {
-			return message("The proposal changed. Review the current one.", row(secondary("next", "Review changes"))), nil
+		if !force {
+			return m.deliver(guild, arg, user, false)
 		}
-		return message(note), err
+		text := fmt.Sprintf("Replace the live stock and prices with this preview now?\nBalances and maintenance won't change. Next scheduled restock: <t:%d:F>.", st.Next)
+		if mod := st.Proposal.Modifier; mod != nil {
+			text += "\nModifier: **" + clean(mod.Name) + "**"
+		}
+		return m.confirm(i, "admin", "Restock now", message(text), func() (*data, error) {
+			return m.deliver(guild, arg, user, true)
+		}), nil
 	case "draft":
 		slot := selectedSlot(i)
 		if slot < 0 {
@@ -228,6 +227,24 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		return shelfForm(st, slot, true), nil
 	}
 	return nil, database.ErrVendingStale
+}
+
+func (m *Module) deliver(guild, key, user string, force bool) (*data, error) {
+	var maintenance bool
+	err := m.changeDraft(guild, key, func(cur *database.VendingMachine) error {
+		maintenance = cur.Maintenance
+		return approve(cur, user, m.now(), force)
+	})
+	if errors.Is(err, database.ErrVendingStale) {
+		return message("The proposal changed. Review the current one.", row(secondary("next", "Review changes"))), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if maintenance {
+		return message("Restocked. Still out of order until maintenance ends."), nil
+	}
+	return message("Restocked. Sales are open."), nil
 }
 
 func (m *Module) askAgain(i *discordgo.InteractionCreate, st database.VendingMachine) *data {
@@ -242,7 +259,7 @@ func (m *Module) request(guild string, st database.VendingMachine) (*data, error
 	}
 	text := "Lilly is preparing the restock for <#" + st.Settings.Admin + ">."
 	if !st.Waiting {
-		text += " Preview only. Current prices and stock won't change."
+		text += " Current stock and prices won't change unless you force a restock."
 	}
 	return message(text), nil
 }
@@ -298,13 +315,13 @@ func preview(st database.VendingMachine) (*data, error) {
 	}
 	card.Image = &discordgo.MessageEmbedImage{URL: "attachment://preview.png"}
 	suffix := ":" + st.ReviewKey
-	buttons := []discordgo.MessageComponent{}
+	deliver := button("force"+suffix, "Force restock", discordgo.PrimaryButton)
 	if st.Waiting {
-		buttons = append(buttons, button("approve"+suffix, "Approve restock", discordgo.SuccessButton))
+		deliver = button("approve"+suffix, "Approve restock", discordgo.SuccessButton)
 	}
-	buttons = append(buttons, secondary("retry"+suffix, "Ask Lilly again"), button("reject"+suffix, "Reject", discordgo.DangerButton))
 	return &data{Embeds: []*discordgo.MessageEmbed{card}, Files: []*discordgo.File{pngFile("preview.png", img)},
-		Components: []discordgo.MessageComponent{row(selectShelf(view, "draft"+suffix, "Edit a shelf or price")), row(modifierMenu(st)), row(buttons...)}}, nil
+		Components: []discordgo.MessageComponent{row(selectShelf(view, "draft"+suffix, "Edit a shelf or price")), row(modifierMenu(st)),
+			row(deliver, secondary("retry"+suffix, "Ask Lilly again"), button("reject"+suffix, "Reject", discordgo.DangerButton))}}, nil
 }
 
 func selectedSlot(i *discordgo.InteractionCreate) int {

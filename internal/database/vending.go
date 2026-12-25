@@ -39,20 +39,23 @@ CREATE INDEX IF NOT EXISTS idx_vending_history ON vending_ledger(guild_id,user_i
 `
 
 const (
-	ShelfCount          = 6
-	vendingHistoryWeeks = 8
+	ShelfCount                    = 6
+	vendingHistoryWeeks           = 8
+	defaultProposalTimeoutMinutes = 5
 )
 
 type VendingSettings struct {
-	Channel, Admin        string
-	Ideas                 []string
-	Day                   time.Weekday
-	Hour, Minute          int
-	Zone                  string
-	Allowance, RegularCap int64
-	Bonuses               bool
-	Cooldown              int
-	AutoModifiers         bool
+	Channel, Admin         string
+	Ideas                  []string
+	Day                    time.Weekday
+	Hour, Minute           int
+	Zone                   string
+	Allowance, RegularCap  int64
+	Bonuses                bool
+	Cooldown               int
+	AutoModifiers          bool
+	ProposalTimeoutMinutes int64
+	AutoStockLimit         int // Zero lets Lilly choose.
 }
 
 type VendingModifier struct {
@@ -207,9 +210,13 @@ func (m VendingMachine) ReviewClosed() bool {
 	return m.ReviewStatus == "approved" || m.ReviewStatus == "rejected" || m.ReviewStatus == "invalidated"
 }
 
+func (m VendingMachine) ReviewFailed() bool {
+	return m.ReviewStatus == "failed" || m.ReviewStatus == "invalid-order" || m.ReviewStatus == "timed-out"
+}
+
 // Failed attempts still have a live recovery card, even without a draft.
 func (m *VendingMachine) InvalidateReview() bool {
-	if m.Proposal == nil && m.BuildingSince == 0 && m.ReviewStatus != "failed" && m.ReviewStatus != "invalid-order" {
+	if m.Proposal == nil && m.BuildingSince == 0 && !m.ReviewFailed() {
 		return false
 	}
 	m.Proposal = nil
@@ -258,7 +265,7 @@ func loadVending(q queryer, guild string) (VendingMachine, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return VendingMachine{
 			Settings: VendingSettings{Day: time.Friday, Hour: 18, Zone: "America/Chicago", Allowance: 1, RegularCap: 3,
-				Cooldown: 3, AutoModifiers: true},
+				Cooldown: 3, AutoModifiers: true, ProposalTimeoutMinutes: defaultProposalTimeoutMinutes},
 			Weeks: []VendingWeek{}, StarterNames: starters,
 			EditKey: "setup", Waiting: true, WeeksSinceModifier: 100, Unspent: 1, Modifiers: starterModifiers(),
 		}, nil
@@ -269,6 +276,9 @@ func loadVending(q queryer, guild string) (VendingMachine, error) {
 	m := VendingMachine{StarterNames: starters}
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return m, fmt.Errorf("read machine: %w", err)
+	}
+	if m.Settings.ProposalTimeoutMinutes == 0 {
+		m.Settings.ProposalTimeoutMinutes = defaultProposalTimeoutMinutes
 	}
 	if m.Weeks == nil {
 		// Previously only the last two ordinary deliveries were saved.

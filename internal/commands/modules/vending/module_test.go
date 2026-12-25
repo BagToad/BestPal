@@ -262,6 +262,14 @@ func TestRenderStockAndClosure(t *testing.T) {
 	closed := decode(draw(true))
 	require.NotEqual(t, next.At(131*3, 96*3), closed.At(131*3, 96*3))
 	require.Equal(t, next.At(16, 16), closed.At(16, 16))
+
+	// Removing the last offer leaves a blank preview, not a sold-out sign.
+	st.Items = database.VendingShelf{}
+	empty := draw(false)
+	st.Items[2] = database.VendingItem{Name: "tea", Color: "Mint", Stock: 2}
+	require.False(t, bytes.Equal(empty, draw(false)))
+	st.Items[2].Skipped = true
+	require.True(t, bytes.Equal(empty, draw(false)))
 }
 
 func TestShelfNameFitsWithoutClippingOrPaintingOverTheSign(t *testing.T) {
@@ -400,6 +408,111 @@ func TestSetupUsesDiscordModalAndPrivateReview(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Contains(t, strings.Join(calls, ","), "/channels/2/messages/4")
+}
+
+func submitRules(t *testing.T, m *Module, form *data, timeout, shelves string) *data {
+	t.Helper()
+	i := component("9", "", true)
+	i.Type = discordgo.InteractionModalSubmit
+	i.Data = discordgo.ModalSubmitInteractionData{CustomID: form.CustomID, Components: []discordgo.MessageComponent{
+		&discordgo.SelectMenu{CustomID: "automatic", Values: []string{"On"}},
+		&discordgo.TextInput{CustomID: "cooldown", Value: "3"},
+		&discordgo.TextInput{CustomID: "timeout", Value: timeout},
+		&discordgo.SelectMenu{CustomID: "shelves", Values: []string{shelves}},
+	}}
+	out, err := dispatch(m, i)
+	require.NoError(t, err)
+	return out
+}
+
+func TestProposalTimeoutSetting(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		p := starter(*st)
+		st.Proposal = &p
+		st.ChangeReview("ready")
+		return nil
+	}))
+	before, err := m.db.Vending("1")
+	require.NoError(t, err)
+	form, err := dispatch(m, component("9", "rules", true))
+	require.NoError(t, err)
+	input := form.Components[2].(discordgo.Label).Component.(discordgo.TextInput)
+	require.Equal(t, "5", input.Value)
+	for _, invalid := range []string{"", "-1", "0", "8", "1.5"} {
+		out := submitRules(t, m, form, invalid, "Auto")
+		require.Empty(t, out.Components)
+		require.Contains(t, out.Content, "1 to 7")
+	}
+	save := submitRules(t, m, form, "7", "Auto")
+	require.Contains(t, save.Content, "7 min per attempt")
+	require.NotContains(t, save.Content, "discard")
+	unchanged, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Equal(t, before, unchanged)
+	_, err = dispatch(m, component("9", firstButton(save), true))
+	require.NoError(t, err)
+	after, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Contains(t, settings(after).Content, "7 min per attempt")
+	require.Equal(t, before.Proposal, after.Proposal)
+	require.Equal(t, before.ReviewKey, after.ReviewKey)
+	require.Equal(t, before.SaleKey, after.SaleKey)
+
+	start := time.Now()
+	m.ask = func(ctx context.Context, _ string, tools []copilot.Tool) (string, error) {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.False(t, deadline.Before(start.Add(7*time.Minute)))
+		require.False(t, deadline.After(time.Now().Add(7*time.Minute)))
+		return submitCurrentOrder(tools)
+	}
+	_, err = m.buildProposal(t.Context(), "1", after)
+	require.NoError(t, err)
+}
+
+func TestAutoStockLimitCountsPins(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Items[1].Pinned, st.Items[2].Pinned = true, true
+		return nil
+	}))
+	form, err := dispatch(m, component("9", "rules", true))
+	require.NoError(t, err)
+	menu := form.Components[3].(discordgo.Label).Component.(discordgo.SelectMenu)
+	require.Len(t, menu.Options, 7)
+	require.True(t, menu.Options[0].Default)
+	require.Equal(t, "Auto", menu.Options[0].Value)
+	for _, invalid := range []string{"0", "7", "bad"} {
+		require.Empty(t, submitRules(t, m, form, "5", invalid).Components)
+	}
+	require.Contains(t, submitRules(t, m, form, "5", "1").Content, "pinned")
+	save := submitRules(t, m, form, "1", "2")
+	require.Contains(t, save.Content, "shelf limit: 2")
+	_, err = dispatch(m, component("9", firstButton(save), true))
+	require.NoError(t, err)
+	cur, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Equal(t, 2, stockReport(cur, nil).MaxStockedShelves)
+	pin := "pin:" + cur.EditKey + ":A1"
+	blocked, err := dispatch(m, component("9", pin, true))
+	require.NoError(t, err)
+	require.Contains(t, blocked.Content, "shelf limit")
+	form, err = dispatch(m, component("9", "rules", true))
+	require.NoError(t, err)
+	require.True(t, form.Components[3].(discordgo.Label).Component.(discordgo.SelectMenu).Options[2].Default)
+	save = submitRules(t, m, form, "1", "Auto")
+	_, err = dispatch(m, component("9", firstButton(save), true))
+	require.NoError(t, err)
+	cur, err = m.db.Vending("1")
+	require.NoError(t, err)
+	require.False(t, cur.Items[0].Pinned)
+	require.Zero(t, cur.Settings.AutoStockLimit)
+	_, err = dispatch(m, component("9", "pin:"+cur.EditKey+":A1", true))
+	require.NoError(t, err)
+	cur, err = m.db.Vending("1")
+	require.NoError(t, err)
+	require.True(t, cur.Items[0].Pinned)
 }
 
 func orderRows(r report) []map[string]any {
@@ -547,7 +660,7 @@ func TestSubmittedOrderSurvivesFinalResponseTimeout(t *testing.T) {
 		return "", context.DeadlineExceeded
 	}
 	p, err = m.buildProposal(t.Context(), "1", st)
-	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, p)
 }
 
@@ -591,7 +704,7 @@ func TestInvalidOrdersStopAfterOneRetry(t *testing.T) {
 	require.Equal(t, st.Items, after.Items)
 	require.Contains(t, reviewMessage(after).Embeds[0].Description, "previous draft is still here")
 	after.Proposal = nil
-	require.Contains(t, reviewMessage(after).Embeds[0].Description, "valid six-shelf order")
+	require.Contains(t, reviewMessage(after).Embeds[0].Description, "valid order")
 }
 
 func TestDirectOrderRequiresExactlyOneObject(t *testing.T) {
@@ -820,6 +933,89 @@ func TestSkippedShelfBoundaries(t *testing.T) {
 	}
 	_, err = submit()
 	require.ErrorContains(t, err, "at least two")
+}
+
+func TestLillyCanLeaveVacanciesAndStockBelowTheLimit(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	st.Settings.AutoStockLimit = 3
+	st.Items[0].Pinned = true
+	st.Items[5] = database.VendingItem{}
+	r := stockReport(st, nil)
+	rows := orderRows(r)
+	rows[5]["empty"] = true
+	submit := func() (*database.VendingProposal, error) {
+		b, err := json.Marshal(map[string]any{"shelves": rows})
+		require.NoError(t, err)
+		return parseProposal(string(b), st, r)
+	}
+	_, err = submit()
+	require.ErrorContains(t, err, "maximum including pins is 3")
+	for _, j := range []int{2, 3, 4} {
+		rows[j]["empty"] = true
+	}
+	p, err := submit()
+	require.NoError(t, err)
+	require.True(t, p.Items[0].Pinned)
+	require.True(t, p.Items[2].Skipped)
+	require.Equal(t, database.VendingItem{}, p.Items[5])
+	require.Len(t, shelfPicker(database.VendingMachine{Items: fill(*p)}, false).Options, 2)
+	rows[0]["empty"] = true
+	_, err = submit()
+	require.ErrorContains(t, err, "unpinned")
+}
+
+func TestOneShelfLimitAndAdminOverride(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Settings.AutoStockLimit = 1
+		st.Items = database.VendingShelf{}
+		st.Waiting = true
+		return nil
+	}))
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
+		result, err := tools[0].Handler(copilot.ToolInvocation{Arguments: map[string]any{}})
+		require.NoError(t, err)
+		var r report
+		require.NoError(t, json.Unmarshal([]byte(result.TextResultForLLM), &r))
+		require.Equal(t, 1, r.MaxStockedShelves)
+		rows := orderRows(r)
+		for _, row := range rows {
+			row["empty"] = true
+		}
+		send := func() copilot.ToolResult {
+			result, err := tools[1].Handler(copilot.ToolInvocation{Arguments: map[string]any{"shelves": rows}})
+			require.NoError(t, err)
+			return result
+		}
+		require.Contains(t, send().TextResultForLLM, "at least one shelf")
+		rows[3]["empty"], rows[3]["name"], rows[3]["stock"], rows[3]["price"] = false, "ducks", 2, 2
+		require.Contains(t, send().TextResultForLLM, "weekly allowance")
+		rows[3]["price"] = 1
+		require.Equal(t, "success", send().ResultType)
+		return "", nil
+	}
+	p, err := m.buildProposal(t.Context(), "1", st)
+	require.NoError(t, err)
+	require.NoError(t, m.db.UpdateVending("1", func(cur *database.VendingMachine) error {
+		cur.Proposal = p
+		cur.ChangeReview("ready")
+		return nil
+	}))
+	st, err = m.db.Vending("1")
+	require.NoError(t, err)
+	_, err = m.submitShelf(component("9", "", true), st, "save-draft", st.ReviewKey+":A2", answers{
+		"name": {"hotdog"}, "price": {"1"}, "stock": {"3"}, "colour": {"Gold"},
+	})
+	require.NoError(t, err)
+	st, err = m.db.Vending("1")
+	require.NoError(t, err)
+	require.NoError(t, approve(&st, "9", friday, false))
+	require.Len(t, shelfPicker(st, false).Options, 2)
+	require.Equal(t, 5, quantity(st.Items))
 }
 
 func TestChatRedactionDropsLinksAndMentions(t *testing.T) {

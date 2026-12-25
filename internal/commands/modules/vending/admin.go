@@ -69,6 +69,8 @@ func settings(st database.VendingMachine) *data {
 	c := st.Settings
 	text := fmt.Sprintf("**Lilly's Pad settings**\n%s %02d:%02d · %s\nWeekly allowance: %s · Regular cap: %s", c.Day, c.Hour, c.Minute, c.Zone, coins(c.Allowance), coins(c.RegularCap))
 	text += "\nAutomatic modifiers: " + automaticStatus(st)
+	text += fmt.Sprintf("\nProposal timeout: %d min per attempt", c.ProposalTimeoutMinutes)
+	text += "\nLilly's shelf limit: " + shelfLimitLabel(c.AutoStockLimit)
 	text += "\nLilly can rotate one unpinned regular and order 2 to 6 of each thing. An unpinned shelf can skip a delivery."
 	if st.Configured() {
 		text += fmt.Sprintf("\nPanel: <#%s> · Review: <#%s>", c.Channel, c.Admin)
@@ -218,6 +220,34 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 	switch action {
 	case "review":
 		return preview(st)
+	case "empty":
+		j := selectedSlot(i)
+		if j < 0 {
+			return nil, database.ErrVendingStale
+		}
+		err := m.changeDraft(guild, arg, func(cur *database.VendingMachine) error {
+			p := cur.Proposal
+			if p == nil {
+				return database.ErrVendingStale
+			}
+			// Unlike skipping a delivery, clearing removes the regular too.
+			removed := p.Items[j]
+			p.Items[j] = database.VendingItem{}
+			p.Reasons[j], p.Additions[j] = "", nil
+			if mod := p.Modifier; mod != nil {
+				wasModified := removed != mod.Base[j]
+				mod.Base[j] = database.VendingItem{}
+				if wasModified && p.Items == mod.Base {
+					p.Modifier = nil
+				}
+			}
+			cur.ChangeReview("ready")
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return m.currentPreview(guild)
 	case "approve", "force":
 		force := action == "force"
 		if !st.Waiting && !force {
@@ -341,7 +371,7 @@ func (m *Module) currentPreview(guild string) (*data, error) {
 	if st.BuildingSince != 0 {
 		return message("Lilly is preparing the restock for <#"+st.Settings.Admin+">.", row(secondary("next", "Open restock"))), nil
 	}
-	if st.Proposal == nil && (st.ReviewStatus == "failed" || st.ReviewStatus == "invalid-order") {
+	if st.Proposal == nil && st.ReviewFailed() {
 		review := reviewMessage(st)
 		return &data{Embeds: review.Embeds, Components: review.Components}, nil
 	}
@@ -374,7 +404,8 @@ func preview(st database.VendingMachine) (*data, error) {
 		return row(buttons...)
 	}
 	return &data{Embeds: []*discordgo.MessageEmbed{card}, Files: []*discordgo.File{pngFile("preview.png", img)},
-		Components: []discordgo.MessageComponent{editRow(codes[:3]), editRow(codes[3:]), row(modifierMenu(st)),
+		Components: []discordgo.MessageComponent{editRow(codes[:3]), editRow(codes[3:]),
+			row(selectShelf(view, "empty"+suffix, "Empty a shelf")), row(modifierMenu(st)),
 			row(deliver, secondary("retry"+suffix, "Ask Lilly again"), button("reject"+suffix, "Reject", discordgo.DangerButton))}}, nil
 }
 
@@ -412,6 +443,9 @@ func (m *Module) liveAction(i *discordgo.InteractionCreate, st database.VendingM
 	case "edit":
 		return shelfForm(st, j, false), nil
 	case "pin":
+		if limit := st.Settings.AutoStockLimit; !s.Pinned && limit > 0 && pinnedCount(st.Items) >= limit {
+			return message("Pinned shelves count toward Lilly's shelf limit. Unpin another shelf or raise the limit in Restock rules."), nil
+		}
 		err := m.change(i.GuildID, key, func(cur *database.VendingMachine) error {
 			cur.Items[j].Pinned = !s.Pinned
 			cur.InvalidateReview()

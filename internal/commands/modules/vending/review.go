@@ -22,15 +22,14 @@ func proposalSummary(st database.VendingMachine) string {
 
 	var chat, requested, returning, added, outgoing, modified, keeping []string
 	for j, offer := range p.Items {
-		if offer.Name == "" {
-			continue
-		}
 		addition := p.Additions[j]
 		// Compare the two regular lineups. A weekly variant doesn't evict its
 		// regular, and moving an item to another slot isn't a rotation.
 		if old := before[j]; old.Name != "" && find(regular, old.Name) < 0 {
 			reason := "Replaced this week."
 			switch {
+			case offer.Name == "":
+				reason = "Emptied by an admin."
 			case addition != nil && addition.RotationReason != "":
 				reason = reviewReason("Rotated it out", addition.RotationReason)
 			case addition != nil:
@@ -39,6 +38,9 @@ func proposalSummary(st database.VendingMachine) string {
 				reason = "Replaced by an admin."
 			}
 			outgoing = append(outgoing, reviewRow(codes[j], old, false, reason))
+		}
+		if offer.Name == "" {
+			continue
 		}
 
 		i := find(before, regular[j].Name)

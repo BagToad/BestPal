@@ -72,10 +72,12 @@ func renderScene(items database.VendingShelf, closed bool) (*image.RGBA, error) 
 	img := image.NewRGBA(image.Rect(0, 0, 288, 236))
 	draw.Draw(img, img.Bounds(), a.cabinet, image.Pt(0, layer*236), draw.Src)
 	total := 0
+	hasOffers := false
 	for i, item := range items {
 		if item.Name == "" || item.Skipped {
 			continue
 		}
+		hasOffers = true
 		y := i * 21
 		if item.Left < 0 || item.Left > 6 {
 			return nil, fmt.Errorf("invalid quantity on %s", codes[i])
@@ -90,11 +92,12 @@ func renderScene(items database.VendingShelf, closed bool) (*image.RGBA, error) 
 		total += item.Left
 		draw.Draw(img, image.Rect(86, 33+y, 86+width, 54+y), a.shelves, image.Pt(col*90, layer*126+y), draw.Src)
 	}
-	if !closed && total == 0 {
+	soldOut := hasOffers && total == 0
+	if !closed && soldOut {
 		draw.Draw(img, image.Rect(86, 33, 176, 159), a.shelves, image.Pt(810, 0), draw.Src)
 	}
 	panel := enlarge(img, 3)
-	if err := drawShelfNames(panel, items, closed, total == 0); err != nil {
+	if err := drawShelfNames(panel, items, closed, soldOut); err != nil {
 		return nil, fmt.Errorf("draw shelf names: %w", err)
 	}
 	return panel, nil

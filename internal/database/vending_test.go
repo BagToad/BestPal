@@ -101,6 +101,7 @@ func TestVendingUpgradeKeepsPersonalizedAndQueuedPrompts(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.UpdateVending("g", func(m *VendingMachine) error {
 		require.Equal(t, int64(1), m.Settings.RegularCap)
+		require.Equal(t, int64(5), m.Settings.ProposalTimeoutMinutes, "machines without a saved timeout use the new default")
 		require.Len(t, m.Modifiers, 2)
 		require.Equal(t, stickyPrompt, m.Modifiers[0].Prompt)
 		require.Equal(t, "An extra button on each shirt.", m.Modifiers[1].Prompt)

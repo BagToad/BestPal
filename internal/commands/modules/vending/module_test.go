@@ -34,6 +34,7 @@ func testMachine(t *testing.T) *Module {
 	cfg := config.NewMockConfig(map[string]any{"gamerpals_server_id": "1"})
 	m := New(&types.Dependencies{Config: cfg, DB: db}, nil)
 	m.now = func() time.Time { return friday }
+	m.panelFile = "lillys-pad-winter.gif"
 	require.NoError(t, db.UpdateVending("1", func(st *database.VendingMachine) error {
 		st.Settings.Channel, st.Settings.Admin, st.Settings.Zone = "2", "3", "UTC"
 		st.Settings.Bonuses = true
@@ -104,9 +105,12 @@ func TestClosedUntilApprovalAndMaintenanceAreBothCleared(t *testing.T) {
 	st := get()
 	require.False(t, st.Maintenance)
 	require.True(t, st.Closed(m.now()))
-	msg, err := panelMessage(st, m.now())
+	msg, err := m.panelMessage(st, m.now())
 	require.NoError(t, err)
 	require.Contains(t, msg.Embeds[0].Description, "pending approval")
+	require.Equal(t, "image/png", msg.Files[0].ContentType)
+	_, err = png.Decode(msg.Files[0].Reader)
+	require.NoError(t, err)
 	require.True(t, msg.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu).Disabled)
 	balance, err := dispatch(m, component("7", "coins", false))
 	require.NoError(t, err)
@@ -669,7 +673,7 @@ func TestSkippedShelfKeepsItsRegularWithoutRecordingDemand(t *testing.T) {
 	require.True(t, live.Items[1].Skipped)
 	require.Zero(t, live.Items[1].Left)
 	require.Equal(t, st.Items[1].Stock, live.Items[1].Stock)
-	panel, err := panelMessage(live, friday)
+	panel, err := m.panelMessage(live, friday)
 	require.NoError(t, err)
 	menu := panel.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
 	require.Len(t, menu.Options, 5)

@@ -98,6 +98,12 @@ joined emoji appear as separate symbols. Pick a thing to see the price
 and confirm privately. It goes straight into `/score`, not a separate
 collection.
 
+The open panel loops for 32 seconds. Long names scroll one at a time
+at 25 pixels per second. The first frame shows the full names when
+autoplay is off. Closed panels and private previews stay still.
+The weather follows the machine's time zone: snow from December,
+rain from March, sunshine from June and falling leaves from September.
+
 **My coins** shows your total balance privately, including bonus coins.
 New machines add one coin a week and let players save up to three regular
 coins. Existing machines keep their settings. Change the cap under

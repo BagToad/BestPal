@@ -23,10 +23,10 @@ import (
 )
 
 const (
-	prefix     = "vend:"
-	panelTitle = "🐸"
-	panelImage = "lillys-pad-unifont.png"
-	green      = 0x82e1ac
+	prefix           = "vend:"
+	panelTitle       = "🐸"
+	closedPanelImage = "lillys-pad-unifont.png"
+	green            = 0x82e1ac
 )
 
 type Module struct {
@@ -36,6 +36,10 @@ type Module struct {
 	now       func() time.Time
 	ask       func(context.Context, string, []copilot.Tool) (string, error)
 	publishMu sync.Mutex
+	// Protected by publishMu. Loading a new season doesn't mean Discord
+	// has accepted it, so track the last published attachment separately.
+	panelFile string
+	backdrop  *backdrop
 	mu        sync.Mutex
 	confirms  map[string]confirmation
 	build     *proposalBuild

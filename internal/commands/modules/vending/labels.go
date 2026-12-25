@@ -38,30 +38,59 @@ var loadShelfFont = sync.OnceValues(func() (*unifont.Unifont, error) {
 	return unifont.ParseHex(bytes.NewReader(data))
 })
 
-func drawShelfNames(panel *image.RGBA, items database.VendingShelf, closed, soldOut bool) error {
+var (
+	shelfRail = color.RGBA{0x20, 0x43, 0x40, 0xff}
+	shelfInk  = color.RGBA{0xff, 0xf4, 0xcb, 0xff}
+)
+
+func shelfStrip(row int) image.Rectangle {
+	y := (47 + row*21) * 3
+	return image.Rect(101*3+6, y, 175*3-3, y+21)
+}
+
+func shelfLabel(item database.VendingItem, row int, closed, soldOut bool) string {
+	// Don't paint over the taped sign or the smaller sold-out sign.
+	if item.Name == "" || item.Skipped || (closed && row >= 1 && row <= 3) || (soldOut && row == 2) {
+		return ""
+	}
+	// Unifont draws visible diagnostic cells for joiners and variation selectors.
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) {
+			return -1
+		}
+		return r
+	}, norm.NFC.String(item.Name))
+}
+
+func shelfFace() (font.Face, error) {
 	f, err := loadShelfFont()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	face, err := unifont.NewFace(f, 1)
+	return unifont.NewFace(f, 1)
+}
+
+func drawShelfNames(panel *image.RGBA, items database.VendingShelf, closed, soldOut bool) error {
+	face, err := shelfFace()
 	if err != nil {
 		return err
 	}
 	defer face.Close()
-	rail, ink := color.RGBA{0x20, 0x43, 0x40, 0xff}, color.RGBA{0xff, 0xf4, 0xcb, 0xff}
+	rail, ink := shelfRail, shelfInk
 	if closed {
 		rail, ink = color.RGBA{0x16, 0x34, 0x40, 0xff}, color.RGBA{0xa1, 0xb4, 0xa7, 0xff}
 	}
 	for j, item := range items {
-		// Don't paint over the taped sign or the smaller sold-out sign.
-		if item.Name == "" || item.Skipped || (closed && j >= 1 && j <= 3) || (soldOut && j == 2) {
+		name := shelfLabel(item, j, closed, soldOut)
+		if name == "" {
 			continue
 		}
-		y := (47 + j*21) * 3
-		strip := image.Rect(101*3, y, 175*3, y+21)
+		box := shelfStrip(j)
+		strip := image.Rect(101*3, box.Min.Y, 175*3, box.Max.Y)
 		draw.Draw(panel, strip, image.NewUniform(rail), image.Point{}, draw.Src)
-		box := image.Rect(strip.Min.X+6, y+1, strip.Max.X-3, y+20)
-		drawLabel(panel, box, face, item.Name, ink)
+		box.Min.Y++
+		box.Max.Y--
+		drawLabel(panel, box, face, name, ink)
 	}
 	return nil
 }
@@ -89,16 +118,6 @@ func labelLines(face font.Face, name string, width int) []string {
 }
 
 func drawLabel(dst *image.RGBA, box image.Rectangle, face font.Face, name string, ink color.RGBA) {
-	// Unifont draws visible diagnostic cells for joiners and variation selectors.
-	name = strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) {
-			return -1
-		}
-		return r
-	}, norm.NFC.String(name))
-	if name == "" {
-		return
-	}
 	lines := labelLines(face, name, box.Dx())
 	w := 0
 	for _, line := range lines {

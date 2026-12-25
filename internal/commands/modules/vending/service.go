@@ -1,6 +1,7 @@
 package vending
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -51,16 +52,21 @@ func (m *Module) restorePanels() error {
 			continue
 		}
 		msg, err := m.session.ChannelMessage(post.Channel, post.ID)
-		if err == nil && post.ID == st.Panel.ID && len(msg.Attachments) == 1 && msg.Attachments[0].Filename != panelImage {
-			// The filename identifies the artwork version. Refresh older panels in place.
-			panel, renderErr := panelMessage(st, m.now())
-			if renderErr != nil {
-				return renderErr
+		if err == nil && post.ID == st.Panel.ID {
+			if len(msg.Attachments) == 1 && msg.Attachments[0] != nil {
+				m.panelFile = msg.Attachments[0].Filename
+				if err := m.publishPanel(st, false); err != nil {
+					return err
+				}
+				if m.panelFile != msg.Attachments[0].Filename {
+					// The full refresh already set the title and new attachment.
+					continue
+				}
 			}
-			err = m.post(st, panel, false, false)
-		} else if err == nil && post.ID == st.Panel.ID && len(msg.Embeds) == 1 && msg.Embeds[0].Title != panelTitle {
-			msg.Embeds[0].Title = panelTitle
-			_, err = m.session.ChannelMessageEditEmbeds(post.Channel, post.ID, msg.Embeds)
+			if len(msg.Embeds) == 1 && msg.Embeds[0].Title != panelTitle {
+				msg.Embeds[0].Title = panelTitle
+				_, err = m.session.ChannelMessageEditEmbeds(post.Channel, post.ID, msg.Embeds)
+			}
 		}
 		// Refresh an open review after a layout change without replacing the
 		// draft, invalidating its controls or editing past deliveries.
@@ -188,13 +194,7 @@ func (m *Module) publish(repost bool) error {
 	if err != nil || !st.Configured() {
 		return err
 	}
-	if repost || st.Panel.Dirty || st.Panel.ID == "" {
-		msg, e := panelMessage(st, m.now())
-		if e == nil {
-			e = m.post(st, msg, false, repost)
-		}
-		err = errors.Join(err, e)
-	}
+	err = m.publishPanel(st, repost)
 	if st.Review.Dirty {
 		// Never redirect a failed private review to the public panel.
 		e := m.checkChannel(guild, st.Settings.Admin, "review")
@@ -204,6 +204,23 @@ func (m *Module) publish(repost bool) error {
 		err = errors.Join(err, e)
 	}
 	return errors.Join(err, m.retirePosts(guild))
+}
+
+// The minute tick also updates the season on a quiet machine. A failed
+// upload leaves panelFile unchanged, so the next tick will try again.
+func (m *Module) publishPanel(st database.VendingMachine, repost bool) error {
+	now := m.now()
+	if !repost && !st.Panel.Dirty && st.Panel.ID != "" {
+		current, err := panelFilename(st, now)
+		if err != nil || current == m.panelFile {
+			return err
+		}
+	}
+	msg, err := m.panelMessage(st, now)
+	if err != nil {
+		return err
+	}
+	return m.post(st, msg, false, repost)
 }
 
 func missingMessage(err error) bool {
@@ -231,7 +248,7 @@ func (m *Module) post(st database.VendingMachine, msg *discordgo.MessageSend, re
 			fresh = true
 			if !review {
 				// The failed edit already consumed the attachment reader.
-				msg, err = panelMessage(st, m.now())
+				msg, err = m.panelMessage(st, m.now())
 				if err != nil {
 					return err
 				}
@@ -282,16 +299,43 @@ func (m *Module) post(st database.VendingMachine, msg *discordgo.MessageSend, re
 		}
 		return err
 	}
+	if !review {
+		m.panelFile = msg.Files[0].Name
+	}
 	return nil
 }
 
-func panelMessage(st database.VendingMachine, now time.Time) (*discordgo.MessageSend, error) {
+func (m *Module) panelMessage(st database.VendingMachine, now time.Time) (*discordgo.MessageSend, error) {
 	closed := st.Closed(now)
-	img, err := render(st.Items, closed)
+	name, err := panelFilename(st, now)
 	if err != nil {
 		return nil, err
 	}
-	embed := &discordgo.MessageEmbed{Title: panelTitle, Color: green, Image: &discordgo.MessageEmbedImage{URL: "attachment://" + panelImage}}
+	scene, err := renderScene(st.Items, closed)
+	if err != nil {
+		return nil, err
+	}
+	var file *discordgo.File
+	if closed {
+		data, err := encodePNG(scene)
+		if err != nil {
+			return nil, err
+		}
+		file = pngFile(name, data)
+	} else {
+		if m.backdrop == nil || m.backdrop.name != name {
+			m.backdrop, err = loadBackdrop(name)
+			if err != nil {
+				return nil, fmt.Errorf("load %s: %w", name, err)
+			}
+		}
+		data, err := m.backdrop.animate(scene, st.Items)
+		if err != nil {
+			return nil, fmt.Errorf("animate %s: %w", name, err)
+		}
+		file = &discordgo.File{Name: name, ContentType: "image/gif", Reader: bytes.NewReader(data)}
+	}
+	embed := &discordgo.MessageEmbed{Title: panelTitle, Color: green, Image: &discordgo.MessageEmbedImage{URL: "attachment://" + name}}
 	pick := discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: prefix + "pick:" + st.SaleKey, Placeholder: "Choose a thing"}
 	available := false
 	for j, item := range st.Items {
@@ -328,7 +372,7 @@ func panelMessage(st database.VendingMachine, now time.Time) (*discordgo.Message
 		pick.Options = []discordgo.SelectMenuOption{{Label: pick.Placeholder, Value: "-"}}
 	}
 	return &discordgo.MessageSend{
-		Embeds: []*discordgo.MessageEmbed{embed}, Files: []*discordgo.File{pngFile(panelImage, img)},
+		Embeds: []*discordgo.MessageEmbed{embed}, Files: []*discordgo.File{file},
 		Components:      []discordgo.MessageComponent{row(pick), row(secondary("coins", "My coins"), secondary("help", "How to give"))},
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	}, nil

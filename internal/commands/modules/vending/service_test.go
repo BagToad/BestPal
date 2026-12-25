@@ -82,7 +82,7 @@ func TestRestorePanelsUpdatesOnlyThePublicTitleOnce(t *testing.T) {
 	require.Equal(t, before, after, "only queue a refresh for the outdated review")
 }
 
-func TestRestorePanelsUpgradesShelfFontInPlaceOnce(t *testing.T) {
+func TestRestorePanelsUpgradesArtworkInPlaceOnce(t *testing.T) {
 	m := testMachine(t)
 	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
 		st.Panel.Dirty = false
@@ -94,7 +94,7 @@ func TestRestorePanelsUpgradesShelfFontInPlaceOnce(t *testing.T) {
 	s, err := discordgo.New("")
 	require.NoError(t, err)
 	m.session = s
-	filename, edits := "lillys-pad.png", 0
+	filename, edits := "lillys-pad-unifont.png", 0
 	s.Client.Transport = transport(func(r *http.Request) (*http.Response, error) {
 		require.True(t, strings.HasSuffix(r.URL.Path, "/channels/2/messages/4"))
 		if r.Method == http.MethodPatch {
@@ -111,6 +111,7 @@ func TestRestorePanelsUpgradesShelfFontInPlaceOnce(t *testing.T) {
 	require.NoError(t, m.restorePanels())
 	require.NoError(t, m.restorePanels())
 	require.Equal(t, 1, edits)
+	require.Equal(t, "lillys-pad-winter.gif", filename)
 	after, err := m.db.Vending("1")
 	require.NoError(t, err)
 	require.Equal(t, before, after, "refreshing the image must not change the shop or its controls")

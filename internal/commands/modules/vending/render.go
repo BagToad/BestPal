@@ -13,7 +13,7 @@ import (
 	"golang.org/x/image/draw"
 )
 
-//go:embed assets/*.png
+//go:embed assets/*.png assets/*.gif
 var artwork embed.FS
 
 // Each sheet has the lit scene above the out-of-order scene. The 90x126
@@ -53,6 +53,14 @@ func encodePNG(img image.Image) ([]byte, error) {
 }
 
 func render(items database.VendingShelf, closed bool) ([]byte, error) {
+	panel, err := renderScene(items, closed)
+	if err != nil {
+		return nil, err
+	}
+	return encodePNG(panel)
+}
+
+func renderScene(items database.VendingShelf, closed bool) (*image.RGBA, error) {
 	a, err := loadArt()
 	if err != nil {
 		return nil, err
@@ -89,7 +97,7 @@ func render(items database.VendingShelf, closed bool) ([]byte, error) {
 	if err := drawShelfNames(panel, items, closed, total == 0); err != nil {
 		return nil, fmt.Errorf("draw shelf names: %w", err)
 	}
-	return encodePNG(panel)
+	return panel, nil
 }
 
 func keypad(slot int) ([]byte, error) {

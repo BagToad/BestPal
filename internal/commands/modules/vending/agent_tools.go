@@ -27,7 +27,7 @@ func (m *Module) AgentTools() []copilot.Tool {
 		return nil
 	}
 	tool := copilot.DefineTool("suggestionForVending",
-		"Note an item a member explicitly asked to stock in Lilly's Pad. New items are welcome. This only suggests an item; it never orders or reserves it. Status: noted, invalid, full, unavailable.",
+		`Note a thing a member asks Lilly for ("can I have a horse?") or wants stocked, even if they don't mention vending. Use their exact item name. This suggests a thing for Lilly's Pad, never grants or reserves it. Not for player-to-player gifts. Status: noted, invalid, full, unavailable.`,
 		func(p vendingRequest, inv copilot.ToolInvocation) (requestResult, error) {
 			caller, ok := agentctx.CallerForSession(inv.SessionID)
 			if !ok || caller.UserID == "" || caller.GuildID == "" || caller.GuildID != m.cfg.GetGamerPalsServerID() {

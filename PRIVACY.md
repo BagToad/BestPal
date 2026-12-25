@@ -42,10 +42,10 @@ Discord data is used only to operate GamerPals community features, including:
   Each new proposal from Lilly samples up to 500 messages per selected
   channel from the last seven days. DMs, threads, the review channel,
   attachments and bot messages are not used. The private review shows how
-  many messages were shared with Lilly per channel. Separately, a member
-  can @mention Lilly to suggest a thing for the machine, even when chat
-  history is off. Members' messages are not used to set individual prices
-  or decide who can buy.
+  many messages were shared with Lilly per channel. Separately, when a
+  member @mentions Lilly to ask for a thing or request stock, Lilly treats
+  it as a vending suggestion even when chat history is off. Members'
+  messages are not used to set individual prices or decide who can buy.
 
 ## Storage and retention
 

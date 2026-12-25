@@ -147,10 +147,11 @@ once with the same stock report and chat sample. A failed replacement
 leaves the previous draft available. A valid submission still counts if
 Lilly's final reply times out.
 
-Members who can @mention Lilly can ask her to stock a thing, even a new
-one. A direct request is enough for consideration without enabling chat
-history. Lilly can give it a rare appearance, choose the quantity or
-pass. A suggestion never reserves anything or changes a pending order.
+Members who can @mention Lilly can ask her for a thing, even a new one.
+"Can I have a horse?" counts as a suggestion for the next shipment.
+There's no need to mention the machine or enable chat history.
+Lilly can give it a rare appearance, choose the quantity or pass.
+A suggestion never reserves anything or changes a pending order.
 The machine holds up to 50 distinct requests. Repeats don't add weight.
 Approving a draft from Lilly clears the requests she saw, not later ones.
 

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -61,6 +62,11 @@ func (m *Module) restorePanels() error {
 				if m.panelFile != msg.Attachments[0].Filename {
 					// The full refresh already set the title and new attachment.
 					continue
+				}
+			}
+			if slices.Contains(vendingControls(msg), prefix+"pick:"+st.SaleKey) {
+				if err := m.editPicker(m.session, st); err != nil {
+					return err
 				}
 			}
 			if len(msg.Embeds) == 1 && msg.Embeds[0].Title != panelTitle {
@@ -347,7 +353,35 @@ func (m *Module) panelMessage(st database.VendingMachine, now time.Time) (*disco
 		file = &discordgo.File{Name: name, ContentType: "image/gif", Reader: bytes.NewReader(data)}
 	}
 	embed := &discordgo.MessageEmbed{Title: panelTitle, Color: green, Image: &discordgo.MessageEmbedImage{URL: "attachment://" + name}}
-	pick := discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: prefix + "pick:" + st.SaleKey, Placeholder: "Choose a thing"}
+	pick := shelfPicker(st, closed)
+	embed.Description = fmt.Sprintf("Restock <t:%d:R>", st.Next)
+	if closed {
+		embed.Color = 0xffc174
+		embed.Description = "**Out of order** · " + embed.Description
+		if st.Waiting || now.Unix() >= st.Next {
+			embed.Description = "**Out of order** · Restock pending approval"
+		}
+	} else if pick.Disabled {
+		embed.Description += "\nThe pond is picked clean."
+	} else if st.Modifier != nil {
+		embed.Description += "\n**This week:** " + clean(st.Modifier.Name)
+	}
+	return &discordgo.MessageSend{
+		Embeds: []*discordgo.MessageEmbed{embed}, Files: []*discordgo.File{file},
+		Components:      panelControls(pick),
+		AllowedMentions: &discordgo.MessageAllowedMentions{},
+	}, nil
+}
+
+func panelControls(pick discordgo.SelectMenu) []discordgo.MessageComponent {
+	return []discordgo.MessageComponent{row(pick), row(secondary("coins", "My coins"), secondary("help", "How to give"))}
+}
+
+func shelfPicker(st database.VendingMachine, closed bool) discordgo.SelectMenu {
+	// Discord suppresses repeat selections. Rotate the menu and its option
+	// values without invalidating anyone's outstanding purchase quote.
+	instance := ":" + rand.Text()
+	pick := discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: prefix + "pick:" + st.SaleKey + instance, Placeholder: "Choose a thing"}
 	available := false
 	for j, item := range st.Items {
 		if item.Name == "" || item.Skipped {
@@ -362,31 +396,55 @@ func (m *Module) panelMessage(st database.VendingMachine, now time.Time) (*disco
 		if len([]rune(label)) > 100 {
 			label = string([]rune(label)[:99]) + "…"
 		}
-		pick.Options = append(pick.Options, discordgo.SelectMenuOption{Value: codes[j], Label: label, Description: coins(int64(item.Price)) + " · " + left})
+		pick.Options = append(pick.Options, discordgo.SelectMenuOption{Value: codes[j] + instance, Label: label, Description: coins(int64(item.Price)) + " · " + left})
 	}
-	embed.Description = fmt.Sprintf("Restock <t:%d:R>", st.Next)
 	if closed {
-		embed.Color = 0xffc174
-		embed.Description = "**Out of order** · " + embed.Description
-		if st.Waiting || now.Unix() >= st.Next {
-			embed.Description = "**Out of order** · Restock pending approval"
-		}
 		pick.Placeholder = "Purchases unavailable"
 	} else if !available {
 		pick.Placeholder = "All sold out"
-		embed.Description += "\nThe pond is picked clean."
-	} else if st.Modifier != nil {
-		embed.Description += "\n**This week:** " + clean(st.Modifier.Name)
 	}
 	if closed || !available {
 		pick.Disabled = true
 		pick.Options = []discordgo.SelectMenuOption{{Label: pick.Placeholder, Value: "-"}}
 	}
-	return &discordgo.MessageSend{
-		Embeds: []*discordgo.MessageEmbed{embed}, Files: []*discordgo.File{file},
-		Components:      []discordgo.MessageComponent{row(pick), row(secondary("coins", "My coins"), secondary("help", "How to give"))},
-		AllowedMentions: &discordgo.MessageAllowedMentions{},
-	}, nil
+	return pick
+}
+
+// Reset when a choice is made, not when checkout closes: an abandoned quote
+// can expire without another interaction. Never replay an older stock snapshot.
+func (m *Module) resetPicker(s *discordgo.Session, i *discordgo.InteractionCreate, arg string) error {
+	if m.db == nil || i.Message == nil || i.GuildID != m.cfg.GetGamerPalsServerID() {
+		return nil
+	}
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
+	st, err := m.db.Vending(i.GuildID)
+	if err != nil {
+		return err
+	}
+	key, _, _ := strings.Cut(arg, ":")
+	if i.Message.ID != st.Panel.ID || i.ChannelID != st.Panel.Channel || key != st.SaleKey || st.Closed(m.now()) {
+		return nil
+	}
+	return m.editPicker(s, st)
+}
+
+// Called under publishMu. A components-only edit leaves the animated attachment intact.
+func (m *Module) editPicker(s *discordgo.Session, st database.VendingMachine) error {
+	controls := panelControls(shelfPicker(st, st.Closed(m.now())))
+	_, err := s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+		ID: st.Panel.ID, Channel: st.Panel.Channel, Components: &controls,
+	})
+	if err == nil {
+		return nil
+	}
+	// Leave a retry for the regular panel publisher if Discord was unavailable.
+	return errors.Join(err, m.db.UpdateVending(m.cfg.GetGamerPalsServerID(), func(cur *database.VendingMachine) error {
+		if cur.Panel.ID == st.Panel.ID {
+			cur.Panel.Dirty = true
+		}
+		return nil
+	}))
 }
 
 func ideaSummary(p *database.VendingProposal) *discordgo.MessageEmbedField {

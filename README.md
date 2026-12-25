@@ -95,8 +95,9 @@ environment (see `config.example.yaml`).
 Each rectangle is one unit. Pixel labels beside the shelf codes shrink
 or wrap to fit. Letters and emoji use the same monochrome font. Some
 joined emoji appear as separate symbols. Pick a thing to see the price
-and confirm privately. It goes straight into `/score`, not a separate
-collection.
+and confirm privately. If you cancel or the confirmation expires, you
+can pick the same shelf again. Purchases go straight into `/score`,
+not a separate collection.
 
 The open panel loops for 32 seconds. Long names scroll one at a time
 at 25 pixels per second. The first frame shows the full names when
@@ -113,9 +114,11 @@ as your balance and stock allow.
 
 **Next delivery** and `/vending propose` open the same private editor.
 Lilly starts a draft only if there isn't one. If she's already working
-on it, the editor opens when she's done. Reopening a draft keeps all
-edits. Use **Ask Lilly again** and confirm to replace it. To start
-without Lilly, choose **Build manually** in `/vending manage`.
+on it, the editor opens when she's done. Use **Edit A1** through
+**Edit B3** to change a shelf. Reopening a shelf shows its last saved
+values, not cancelled edits. Use **Ask Lilly again** and confirm to
+replace the draft. To start without Lilly, choose **Build manually**
+in `/vending manage`.
 
 At the scheduled time the machine goes **Out of order**. Lilly replaces
 any early preview with a fresh proposal. Each new proposal gets its own

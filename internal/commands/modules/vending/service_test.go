@@ -117,6 +117,39 @@ func TestRestorePanelsUpgradesArtworkInPlaceOnce(t *testing.T) {
 	require.Equal(t, before, after, "refreshing the image must not change the shop or its controls")
 }
 
+func TestRestoreUpgradesExistingShelfMenuWithoutReposting(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Panel.Dirty = false
+		return nil
+	}))
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	s, err := discordgo.New("")
+	require.NoError(t, err)
+	m.session = s
+	panel := fmt.Sprintf(`{"components":[{"type":1,"components":[{"type":3,"custom_id":"vend:pick:%s"}]}]}`, st.SaleKey)
+	edits := 0
+	s.Client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		require.True(t, strings.HasSuffix(r.URL.Path, "/channels/2/messages/4"))
+		if r.Method == http.MethodPatch {
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			panel = string(body)
+			require.Contains(t, panel, `"vend:pick:`+st.SaleKey+`:`)
+			require.NotContains(t, panel, `"attachments"`)
+			require.NotContains(t, panel, `"embeds"`)
+			edits++
+		} else {
+			require.Equal(t, http.MethodGet, r.Method)
+		}
+		return jsonResponse(panel), nil
+	})
+	require.NoError(t, m.restorePanels())
+	require.NoError(t, m.restorePanels())
+	require.Equal(t, 1, edits)
+}
+
 func submitCurrentOrder(tools []copilot.Tool) (string, error) {
 	result, err := tools[0].Handler(copilot.ToolInvocation{Arguments: map[string]any{}})
 	if err != nil {
@@ -233,6 +266,71 @@ func TestRestockFailureOffersManualDraftInPlace(t *testing.T) {
 	resumed, err := dispatch(m, vendingCommand("propose", discordgo.PermissionAdministrator))
 	require.NoError(t, err)
 	require.Equal(t, manual.Components, resumed.Components)
+}
+
+func TestReopeningShelfUsesSavedValuesAndFreshFields(t *testing.T) {
+	for _, draft := range []bool{true, false} {
+		t.Run(fmt.Sprintf("draft=%t", draft), func(t *testing.T) {
+			m := testMachine(t)
+			st, err := m.db.Vending("1")
+			require.NoError(t, err)
+			action := "edit:" + st.EditKey + ":A2"
+			if draft {
+				editor, err := dispatch(m, component("9", "manual:"+st.ReviewKey, true))
+				require.NoError(t, err)
+				edit := editor.Components[0].(discordgo.ActionsRow).Components[1].(discordgo.Button)
+				require.Equal(t, "Edit A2", edit.Label)
+				action = strings.TrimPrefix(edit.CustomID, prefix)
+			}
+			open := func() *data {
+				t.Helper()
+				out, err := dispatch(m, component("9", action, true))
+				require.NoError(t, err)
+				require.Contains(t, out.Title, "A2")
+				require.LessOrEqual(t, len(out.CustomID), 100)
+				return out
+			}
+			first := open()
+			second := open()
+			require.NotEqual(t, first.CustomID, second.CustomID)
+			var fields []discordgo.MessageComponent
+			for j, c := range second.Components {
+				old := first.Components[j].(discordgo.Label).Component
+				switch input := c.(discordgo.Label).Component.(type) {
+				case discordgo.TextInput:
+					require.NotEqual(t, old.(discordgo.TextInput).CustomID, input.CustomID)
+					require.Equal(t, old.(discordgo.TextInput).Value, input.Value)
+					fields = append(fields, &input)
+				case discordgo.SelectMenu:
+					require.NotEqual(t, old.(discordgo.SelectMenu).CustomID, input.CustomID)
+					for _, opt := range input.Options {
+						require.Equal(t, opt.Value == "Gold", opt.Default)
+					}
+					input.Values = []string{"Mint"}
+					fields = append(fields, &input)
+				}
+			}
+			save := component("9", "", true)
+			save.Type = discordgo.InteractionModalSubmit
+			save.Data = discordgo.ModalSubmitInteractionData{CustomID: second.CustomID, Components: fields}
+			out, err := dispatch(m, save)
+			require.NoError(t, err)
+			if !draft {
+				_, err = dispatch(m, component("9", firstButton(out), true))
+				require.NoError(t, err)
+			}
+			after, err := m.db.Vending("1")
+			require.NoError(t, err)
+			if draft {
+				require.Equal(t, "Mint", after.Proposal.Items[1].Color)
+				require.Equal(t, st.Items, after.Items)
+			} else {
+				require.Equal(t, "Mint", after.Items[1].Color)
+			}
+			_, err = dispatch(m, save)
+			require.ErrorIs(t, err, database.ErrVendingStale)
+		})
+	}
 }
 
 func TestManualOrderCanRepairMultiplePricesBeforeApproval(t *testing.T) {

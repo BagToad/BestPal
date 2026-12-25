@@ -80,14 +80,17 @@ func settingsForm(st database.VendingMachine, action string) *data {
 }
 
 func shelfForm(st database.VendingMachine, j int, draft bool) *data {
+	// Discord can restore unsaved input by custom ID, including the colour
+	// select. Give each opening its own form and fields, not a new edit key.
+	instance := ":" + rand.Text()
 	s := st.Items[j]
-	id := "save-live:" + st.EditKey + ":" + codes[j]
+	id := "save-live:" + st.EditKey + ":" + codes[j] + instance
 	if draft {
 		s = st.Proposal.Items[j]
 		if s.Name == "" {
 			s = database.VendingItem{Price: 1, Stock: 4, Color: colours[j]}
 		}
-		id = "save-draft:" + st.ReviewKey + ":" + codes[j]
+		id = "save-draft:" + st.ReviewKey + ":" + codes[j] + instance
 		stock := "Normal stock (2 to 6)"
 		if st.Proposal.Modifier != nil {
 			stock = "Stock this week (2 to 6)"
@@ -98,11 +101,12 @@ func shelfForm(st database.VendingMachine, j int, draft bool) *data {
 		if s.Skipped {
 			s.Stock = 0
 		}
-		return form(id, "Next restock · "+codes[j], field("name", "Thing", s.Name, 100),
-			field("price", "Price at restock (1 to 3 coins)", s.Price, 1), field("stock", stock, s.Stock, 1),
-			choice("colour", "Shelf colour", s.Color, colours...))
+		return form(id, "Next restock · "+codes[j], field("name"+instance, "Thing", s.Name, 100),
+			field("price"+instance, "Price at restock (1 to 3 coins)", s.Price, 1), field("stock"+instance, stock, s.Stock, 1),
+			choice("colour"+instance, "Shelf colour", s.Color, colours...))
 	}
-	return form(id, "Live shelf · "+codes[j], field("stock", "Quantity left (0 to 6)", s.Left, 1), choice("colour", "Shelf colour", s.Color, colours...))
+	return form(id, "Live shelf · "+codes[j], field("stock"+instance, "Quantity left (0 to 6)", s.Left, 1),
+		choice("colour"+instance, "Shelf colour", s.Color, colours...))
 }
 
 type answers map[string][]string
@@ -287,12 +291,16 @@ func onOff(v string) bool { return v == "On" || v == "Off" }
 
 func (m *Module) submitShelf(i *discordgo.InteractionCreate, st database.VendingMachine, action, arg string, v answers) (*data, error) {
 	key, code, _ := strings.Cut(arg, ":")
+	code, instance, tagged := strings.Cut(code, ":")
+	if tagged {
+		instance = ":" + instance
+	}
 	j := slices.Index(codes[:], code)
 	if j < 0 || !st.Configured() {
 		return nil, database.ErrVendingStale
 	}
-	color := v.one("colour")
-	n, ok := v.number("stock", 6)
+	color := v.one("colour" + instance)
+	n, ok := v.number("stock"+instance, 6)
 	if !ok || !slices.Contains(colours, color) {
 		return message("Choose a shelf colour and a quantity from 0 to 6."), nil
 	}
@@ -317,14 +325,14 @@ func (m *Module) submitShelf(i *discordgo.InteractionCreate, st database.Vending
 	if st.Proposal == nil || key != st.ReviewKey {
 		return nil, database.ErrVendingStale
 	}
-	price, valid := v.number("price", 3)
+	price, valid := v.number("price"+instance, 3)
 	if !valid || price < 1 || n == 1 {
 		return message("Use 1 to 3 coins and 2 to 6 units."), nil
 	}
 	p := *st.Proposal
 	before := p.Items[j]
 	item := before
-	item.Name = database.NormalizeScoreItemName(v.one("name"))
+	item.Name = database.NormalizeScoreItemName(v.one("name" + instance))
 	item.Stock, item.Price, item.Color = int(n), int(price), color
 	item.Skipped = n == 0
 	if !strings.EqualFold(item.Name, before.Name) {

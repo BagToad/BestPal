@@ -157,6 +157,7 @@ func (m *Module) handle(s *discordgo.Session, i *discordgo.InteractionCreate) {
 		}
 	}
 	out, err := m.dispatch(i, action, arg)
+	resetPicker := action == "pick" && err == nil && i.Type == discordgo.InteractionMessageComponent
 	if err != nil {
 		switch {
 		case errors.Is(err, database.ErrVendingClosed):
@@ -197,6 +198,11 @@ func (m *Module) handle(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	}
 	if err != nil {
 		m.cfg.Logger.Errorf("vending: reply to %s: %v", action, err)
+	}
+	if resetPicker {
+		if err := m.resetPicker(s, i, arg); err != nil {
+			m.cfg.Logger.Errorf("vending: reset shelf menu: %v", err)
+		}
 	}
 }
 
@@ -331,11 +337,13 @@ func (m *Module) player(i *discordgo.InteractionCreate, action, arg string) (*da
 		return nil, database.ErrVendingClosed
 	}
 	values := i.MessageComponentData().Values
-	if len(values) != 1 || arg != st.SaleKey {
+	key, instance, _ := strings.Cut(arg, ":")
+	if len(values) != 1 || key != st.SaleKey {
 		return nil, database.ErrVendingStale
 	}
-	idx := slices.Index(codes[:], values[0])
-	if idx < 0 {
+	code, selected, _ := strings.Cut(values[0], ":")
+	idx := slices.Index(codes[:], code)
+	if idx < 0 || selected != instance {
 		return nil, database.ErrVendingStale
 	}
 	item := st.Items[idx]
@@ -352,7 +360,7 @@ func (m *Module) player(i *discordgo.InteractionCreate, action, arg string) (*da
 	if err != nil {
 		return nil, err
 	}
-	q := database.VendingQuote{ID: i.ID, Key: arg, Guild: i.GuildID, User: user, Panel: st.Panel.ID, Slot: idx, Price: item.Price, Name: item.Name, Expires: m.now().Add(time.Minute).Unix()}
+	q := database.VendingQuote{ID: i.ID, Key: key, Guild: i.GuildID, User: user, Panel: st.Panel.ID, Slot: idx, Price: item.Price, Name: item.Name, Expires: m.now().Add(time.Minute).Unix()}
 	out := &data{Embeds: []*discordgo.MessageEmbed{{
 		Title: codes[idx] + " · " + clean(item.Name), Color: green,
 		Description: fmt.Sprintf("%d left · %s\nBalance after purchase: **%s**", item.Left, coins(int64(q.Price)), coins(w.Total()-int64(q.Price))),

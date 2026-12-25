@@ -169,6 +169,10 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 	case "live", "edit", "pin", "clear":
 		return m.liveAction(i, st, action, arg)
 	}
+	var draftCode string
+	if action == "draft" {
+		arg, draftCode, _ = strings.Cut(arg, ":")
+	}
 	if arg != st.ReviewKey || st.BuildingSince != 0 {
 		if action == "approve" || action == "force" || action == "review" || action == "retry" || action == "reject" {
 			return message("The proposal changed."), nil
@@ -236,7 +240,11 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 			return m.deliver(guild, arg, user, true)
 		}), nil
 	case "draft":
-		slot := selectedSlot(i)
+		slot := slices.Index(codes[:], draftCode)
+		if draftCode == "" {
+			// An editor opened before the switch to buttons used a select menu.
+			slot = selectedSlot(i)
+		}
 		if slot < 0 {
 			return nil, database.ErrVendingStale
 		}
@@ -356,8 +364,17 @@ func preview(st database.VendingMachine) (*data, error) {
 	if st.Waiting {
 		deliver = button("approve"+suffix, "Approve restock", discordgo.SuccessButton)
 	}
+	// Closing a modal sends no interaction to reset its source menu. Buttons
+	// can reopen the same shelf without changing the draft or its review key.
+	editRow := func(slots []string) discordgo.ActionsRow {
+		var buttons []discordgo.MessageComponent
+		for _, code := range slots {
+			buttons = append(buttons, secondary("draft"+suffix+":"+code, "Edit "+code))
+		}
+		return row(buttons...)
+	}
 	return &data{Embeds: []*discordgo.MessageEmbed{card}, Files: []*discordgo.File{pngFile("preview.png", img)},
-		Components: []discordgo.MessageComponent{row(selectShelf(view, "draft"+suffix, "Edit a shelf or price")), row(modifierMenu(st)),
+		Components: []discordgo.MessageComponent{editRow(codes[:3]), editRow(codes[3:]), row(modifierMenu(st)),
 			row(deliver, secondary("retry"+suffix, "Ask Lilly again"), button("reject"+suffix, "Reject", discordgo.DangerButton))}}, nil
 }
 

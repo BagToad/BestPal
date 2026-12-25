@@ -167,6 +167,71 @@ func TestPurchaseConfirmationIsPrivateAndSingleUse(t *testing.T) {
 	require.Equal(t, []database.ScoreItem{{Name: st.Items[0].Name, Count: 1}}, items)
 }
 
+func TestSameShelfReopensAfterCancellationAndExpiry(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	s, err := discordgo.New("")
+	require.NoError(t, err)
+	pick := shelfPicker(st, false)
+	var confirm, cancel string
+	s.Client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		switch r.Method {
+		case http.MethodPost:
+			require.True(t, strings.HasSuffix(r.URL.Path, "/callback"))
+			require.NoError(t, r.ParseMultipartForm(1<<20))
+			defer func() { require.NoError(t, r.MultipartForm.RemoveAll()) }()
+			var reply struct{ Data discordgo.Message }
+			require.NoError(t, json.Unmarshal([]byte(r.FormValue("payload_json")), &reply))
+			require.Equal(t, discordgo.MessageFlagsEphemeral, reply.Data.Flags)
+			require.Equal(t, "A2 · hotdog", reply.Data.Embeds[0].Title)
+			buttons := reply.Data.Components[0].(*discordgo.ActionsRow).Components
+			confirm = strings.TrimPrefix(buttons[0].(*discordgo.Button).CustomID, prefix)
+			cancel = strings.TrimPrefix(buttons[1].(*discordgo.Button).CustomID, prefix)
+		case http.MethodPatch:
+			require.True(t, strings.HasSuffix(r.URL.Path, "/channels/2/messages/4"))
+			var edit discordgo.Message
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&edit))
+			require.Nil(t, edit.Embeds)
+			require.Nil(t, edit.Attachments)
+			require.Len(t, edit.Components, 2)
+			pick = *edit.Components[0].(*discordgo.ActionsRow).Components[0].(*discordgo.SelectMenu)
+		default:
+			t.Fatalf("unexpected %s", r.Method)
+		}
+		return jsonResponse("{}"), nil
+	})
+	open := func(user, id string) string {
+		t.Helper()
+		previous, last := pick, confirm
+		i := component(user, strings.TrimPrefix(pick.CustomID, prefix), false, pick.Options[1].Value)
+		i.ID = id
+		m.handle(s, i)
+		require.NotEqual(t, last, confirm)
+		require.NotEqual(t, previous.CustomID, pick.CustomID)
+		require.NotEqual(t, previous.Options[1].Value, pick.Options[1].Value)
+		require.Equal(t, previous.Options[1].Label, pick.Options[1].Label)
+		require.Equal(t, previous.Options[1].Description, pick.Options[1].Description)
+		return confirm
+	}
+	open("7", "101")
+	notice, err := dispatch(m, component("7", cancel, false))
+	require.NoError(t, err)
+	require.Contains(t, notice.Content, "Cancelled")
+	expired := open("7", "102")
+	m.now = func() time.Time { return friday.Add(time.Minute) }
+	_, err = dispatch(m, component("7", expired, false))
+	require.ErrorIs(t, err, database.ErrVendingStale)
+	current := open("7", "103")
+	open("8", "104")
+	before, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Equal(t, st, before, "refreshing a menu must not change the sale or stock")
+	receipt, err := dispatch(m, component("7", current, false))
+	require.NoError(t, err)
+	require.Contains(t, receipt.Content, "Paid 1 coin")
+}
+
 func TestRenderStockAndClosure(t *testing.T) {
 	m := testMachine(t)
 	st, err := m.db.Vending("1")
@@ -703,7 +768,8 @@ func TestSkippedShelfKeepsItsRegularWithoutRecordingDemand(t *testing.T) {
 	menu := panel.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
 	require.Len(t, menu.Options, 5)
 	for _, option := range menu.Options {
-		require.NotEqual(t, "A2", option.Value)
+		code, _, _ := strings.Cut(option.Value, ":")
+		require.NotEqual(t, "A2", code)
 	}
 	_, err = m.db.Vend(database.VendingQuote{Guild: "1", ID: "order", User: "7", Key: live.SaleKey, Panel: live.Panel.ID,
 		Name: live.Items[1].Name, Price: 1, Slot: 1, Expires: friday.Unix() + 60}, friday)

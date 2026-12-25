@@ -116,9 +116,11 @@ as your balance and stock allow.
 Lilly starts a draft only if there isn't one. If she's already working
 on it, the editor opens when she's done. Use **Edit A1** through
 **Edit B3** to change a shelf. Reopening a shelf shows its last saved
-values, not cancelled edits. Use **Ask Lilly again** and confirm to
-replace the draft. To start without Lilly, choose **Build manually**
-in `/vending manage`.
+values, not cancelled edits. **Empty a shelf** clears any slot in the
+draft, including its pin and any weekly variant. You can clear all six
+while editing, but at least one must be stocked to approve the order.
+Use **Ask Lilly again** and confirm to replace the draft. To start
+without Lilly, choose **Build manually** in `/vending manage`.
 
 At the scheduled time the machine goes **Out of order**. Lilly replaces
 any early preview with a fresh proposal. Each new proposal gets its own
@@ -141,11 +143,20 @@ For each new proposal Lilly reads up to 500 messages per selected ideas
 channel from the past seven days. The review shows how many passed the
 filters per channel and flags channels she couldn't read.
 
-Lilly submits all six shelves together. She can correct an invalid order
-before it reaches review. If there is still no valid order, the bot retries
-once with the same stock report and chat sample. A failed replacement
-leaves the previous draft available. A valid submission still counts if
-Lilly's final reply times out.
+Under **Settings > Restock rules**, admins can set the proposal timeout
+from 1 to 7 minutes per attempt. The default is 5 minutes. Changing only
+the timeout applies to future proposals and keeps the current draft.
+
+**Lilly's shelf limit** defaults to **Auto**, so Lilly chooses how many
+shelves to stock. Choose 1 to 6 to set a maximum, not a target. Pins
+count toward the limit. Admins can stock more shelves manually.
+
+Lilly submits all six positions together, including empty shelves.
+If the order still fails validation after corrections, she gets one more
+attempt with a fresh time limit and the same stock report and chat sample.
+The editor and review post say when Lilly times out. A failed replacement
+keeps the previous draft. A valid submission still counts if Lilly's final
+reply times out.
 
 Members who can @mention Lilly can ask her for a thing, even a new one.
 "Can I have a horse?" counts as a suggestion for the next shipment.
@@ -172,8 +183,9 @@ Sales inform the order without forcing a refill or a replacement. Lilly
 can rotate one occupied, unpinned shelf, even after a sellout. Stocked
 shelves get 2 to 6 units at 1 to 3 coins. Without bonuses, prices cannot
 exceed the regular cap. At least two stocked choices must be affordable
-on one weekly allowance. Admins can repair prices one shelf at a time
-before approving the full order. Replacing a pinned thing removes its pin.
+on one weekly allowance, or the only choice if just one shelf is stocked.
+Admins can repair prices one shelf at a time before approving the full
+order. Replacing a pinned thing removes its pin.
 
 `/managethings wipe` also removes a thing from stock, pending requests
 and automatic starter choices, even if nobody owns it. This doesn't

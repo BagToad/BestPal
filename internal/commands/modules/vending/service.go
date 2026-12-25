@@ -151,6 +151,7 @@ func (m *Module) tick() error {
 	}
 	now := m.now()
 	m.mu.Lock()
+	active := m.build
 	for id, c := range m.confirms {
 		if !now.Before(c.expires) {
 			delete(m.confirms, id)
@@ -170,10 +171,17 @@ func (m *Module) tick() error {
 		if _, err := m.startProposal(guild, st.ReviewKey); err != nil {
 			return err
 		}
-	} else if st.BuildingSince != 0 && now.Unix()-st.BuildingSince > 180 {
-		// A process may have gone away between claiming the job and publishing it.
-		if err := m.finishProposal(guild, st.ReviewKey, nil, context.DeadlineExceeded); err != nil {
-			return err
+	} else if st.BuildingSince != 0 {
+		// Allow both attempts plus session cleanup before recovering a lost build.
+		minutes := st.Settings.ProposalTimeoutMinutes
+		if active != nil && active.buildingKey == st.ReviewKey {
+			minutes = active.timeoutMinutes
+		}
+		recoverAfter := time.Duration(2*minutes+1) * time.Minute
+		if now.Sub(time.Unix(st.BuildingSince, 0)) >= recoverAfter {
+			if err := m.finishProposal(guild, st.ReviewKey, nil, context.DeadlineExceeded); err != nil {
+				return err
+			}
 		}
 	}
 	return m.publish(false)
@@ -518,9 +526,12 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 			} else if p.Ideas != nil {
 				embed.Fields = append(embed.Fields, ideaSummary(p))
 			}
-			if st.ReviewStatus == "invalid-order" {
+			switch st.ReviewStatus {
+			case "timed-out":
+				lines = append(lines, "Lilly timed out. The previous draft is still here.")
+			case "invalid-order":
 				lines = append(lines, "Lilly's new order didn't pass the restock checks. The previous draft is still here.")
-			} else if st.ReviewStatus == "failed" {
+			case "failed":
 				lines = append(lines, "Lilly couldn't replace this proposal. The previous draft is still here.")
 			}
 			lines = append(lines, note, proposalSummary(st))
@@ -529,8 +540,10 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 		} else {
 			embed.Color = 0xffc174
 			switch st.ReviewStatus {
+			case "timed-out":
+				embed.Description = "Lilly timed out preparing the proposal. "
 			case "invalid-order":
-				embed.Description = "Lilly couldn't submit a valid six-shelf order. Ask Lilly again or build one manually. "
+				embed.Description = "Lilly couldn't submit a valid order. "
 			default:
 				embed.Description = "Lilly couldn't finish the proposal. "
 			}

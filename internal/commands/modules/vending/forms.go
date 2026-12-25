@@ -12,6 +12,26 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+// Leave time for the retry and final edit within Discord's 15-minute interaction window.
+const maxProposalTimeoutMinutes = 7
+
+func shelfLimitLabel(limit int) string {
+	if limit == 0 {
+		return "Auto"
+	}
+	return strconv.Itoa(limit)
+}
+
+func pinnedCount(items database.VendingShelf) int {
+	count := 0
+	for _, item := range items {
+		if item.Pinned {
+			count++
+		}
+	}
+	return count
+}
+
 func form(id, title string, inputs ...discordgo.MessageComponent) *data {
 	return &data{CustomID: prefix + id, Title: title, Components: inputs}
 }
@@ -74,7 +94,9 @@ func settingsForm(st database.VendingMachine, action string) *data {
 	case "rules":
 		return form(id, "Restock rules",
 			enabled("automatic", "Automatic modifiers", c.AutoModifiers),
-			field("cooldown", "Weeks between automatic modifiers", c.Cooldown, 2))
+			field("cooldown", "Weeks between automatic modifiers", c.Cooldown, 2),
+			field("timeout", fmt.Sprintf("Proposal timeout (1 to %d min per attempt)", maxProposalTimeoutMinutes), c.ProposalTimeoutMinutes, 1),
+			choice("shelves", "Lilly's shelf limit (includes pins)", shelfLimitLabel(c.AutoStockLimit), "Auto", "1", "2", "3", "4", "5", "6"))
 	}
 	return message("Unknown setting.")
 }
@@ -229,9 +251,26 @@ func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachi
 		if !valid || !onOff(v.one("automatic")) {
 			return message("Choose On or Off and a cooldown of 0 to 52 weeks."), nil
 		}
+		timeout, valid := v.number("timeout", maxProposalTimeoutMinutes)
+		if !valid || timeout == 0 {
+			return message(fmt.Sprintf("Use a proposal timeout of 1 to %d whole minutes per attempt.", maxProposalTimeoutMinutes)), nil
+		}
+		limit := 0
+		if value := v.one("shelves"); value != "Auto" {
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 || n > database.ShelfCount {
+				return message("Choose Auto or a shelf limit from 1 to 6."), nil
+			}
+			if n < pinnedCount(st.Items) {
+				return message("Lilly's shelf limit can't be lower than the number of pinned shelves."), nil
+			}
+			limit = n
+		}
+		c.AutoStockLimit = limit
+		c.ProposalTimeoutMinutes = timeout
 		c.Cooldown = int(cooldown)
 		c.AutoModifiers = v.one("automatic") == "On"
-		details = fmt.Sprintf("Automatic modifiers: %s. Cooldown: %d weeks.\nManual choices in Next delivery still apply.", v.one("automatic"), cooldown)
+		details = fmt.Sprintf("Proposal timeout: %d min per attempt\nLilly's shelf limit: %s\nAutomatic modifiers: %s. Cooldown: %d weeks.\nManual choices in Next delivery still apply.", timeout, shelfLimitLabel(limit), v.one("automatic"), cooldown)
 	default:
 		return nil, database.ErrVendingStale
 	}
@@ -242,7 +281,10 @@ func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachi
 		}
 		details += fmt.Sprintf("\nNext scheduled restock: <t:%d:F>", next)
 	}
-	if st.Proposal != nil || st.BuildingSince != 0 {
+	// A new timeout applies to future builds, not the current draft.
+	discard := action != "save-rules" || c.AutoModifiers != st.Settings.AutoModifiers ||
+		c.Cooldown != st.Settings.Cooldown || c.AutoStockLimit != st.Settings.AutoStockLimit
+	if discard && (st.Proposal != nil || st.BuildingSince != 0) {
 		details += "\nThis will discard the pending proposal."
 	}
 	guild := i.GuildID
@@ -265,7 +307,9 @@ func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachi
 				cur.LastControlAudit = 0
 			}
 			cur.Settings = c
-			cur.InvalidateReview()
+			if discard {
+				cur.InvalidateReview()
+			}
 			if cur.ReviewKey == "" {
 				cur.ReviewKey = rand.Text()
 			}
@@ -358,9 +402,8 @@ func (m *Module) submitShelf(i *discordgo.InteractionCreate, st database.Vending
 	if p.Modifier != nil {
 		effect := *p.Modifier
 		base := &effect.Base[j]
-		// A manual modifier needs a valid regular order before its weekly
-		// changes. A wipe or a lower cap can leave that order needing repair.
-		if item.Skipped || (!p.Manual && before == *base) || (p.Manual && validateShelf(effect.Base, st.Settings) != nil) {
+		// A newly filled vacancy needs a regular underneath the weekly offer.
+		if item.Skipped || base.Name == "" || (!p.Manual && before == *base) || (p.Manual && validateShelf(effect.Base, st.Settings) != nil) {
 			*base = item
 			base.Skipped = false
 		}

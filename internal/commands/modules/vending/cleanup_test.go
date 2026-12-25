@@ -15,7 +15,7 @@ import (
 )
 
 func TestRejectClosesReadyAndFailedReviews(t *testing.T) {
-	for _, status := range []string{"ready", "failed", "invalid-order"} {
+	for _, status := range []string{"ready", "failed", "invalid-order", "timed-out"} {
 		t.Run(status, func(t *testing.T) {
 			m := testMachine(t)
 			require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {

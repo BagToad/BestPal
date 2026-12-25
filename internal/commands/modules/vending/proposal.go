@@ -44,16 +44,17 @@ type circulation struct {
 }
 
 type report struct {
-	Shelves          [database.ShelfCount]shelfReport `json:"shelves"`
-	Names            []string                         `json:"available_names"`
-	Circulation      map[string]*circulation          `json:"circulation"`
-	Modifiers        []database.VendingModifier       `json:"modifiers"`
-	RequiredModifier string                           `json:"required_modifier,omitempty"`
-	Totals           []string                         `json:"total_sales"`
-	Allowance        int64                            `json:"allowance"`
-	MaxPrice         int                              `json:"max_price"`
-	RecentChat       []string                         `json:"recent_chat"`
-	RequestedItems   []string                         `json:"requested_items"`
+	Shelves           [database.ShelfCount]shelfReport `json:"shelves"`
+	Names             []string                         `json:"available_names"`
+	Circulation       map[string]*circulation          `json:"circulation"`
+	Modifiers         []database.VendingModifier       `json:"modifiers"`
+	RequiredModifier  string                           `json:"required_modifier,omitempty"`
+	Totals            []string                         `json:"total_sales"`
+	Allowance         int64                            `json:"allowance"`
+	MaxPrice          int                              `json:"max_price"`
+	MaxStockedShelves int                              `json:"max_stocked_shelves,omitempty"`
+	RecentChat        []string                         `json:"recent_chat"`
+	RequestedItems    []string                         `json:"requested_items"`
 }
 
 func normalShelf(st database.VendingMachine) database.VendingShelf {
@@ -71,7 +72,7 @@ func normalShelf(st database.VendingMachine) database.VendingShelf {
 
 func stockReport(st database.VendingMachine, things []database.ScoreItemStats) report {
 	c := st.Settings
-	r := report{Allowance: min(c.Allowance, c.RegularCap), MaxPrice: 3,
+	r := report{Allowance: min(c.Allowance, c.RegularCap), MaxPrice: 3, MaxStockedShelves: c.AutoStockLimit,
 		Modifiers: []database.VendingModifier{}, Circulation: make(map[string]*circulation),
 		RequestedItems: append([]string{}, st.Suggestions...)}
 	byName := make(map[string]*circulation)
@@ -140,18 +141,18 @@ func stockReport(st database.VendingMachine, things []database.ScoreItemStats) r
 
 type suggestion struct {
 	Modifier string                              `json:"modifier" jsonschema:"Exact modifier name or an empty string for a normal delivery"`
-	Shelves  [database.ShelfCount]suggestedShelf `json:"shelves" jsonschema:"All six regular shelves in order: A1, A2, A3, B1, B2, B3"`
+	Shelves  [database.ShelfCount]suggestedShelf `json:"shelves" jsonschema:"All six positions in order, including empty ones: A1, A2, A3, B1, B2, B3"`
 }
 
 type suggestedShelf struct {
 	Code           string `json:"code"`
-	Name           string `json:"name" jsonschema:"Regular thing name"`
-	Price          int    `json:"price" jsonschema:"Regular price in coins, 1 through max_price"`
-	Stock          int    `json:"stock" jsonschema:"Regular quantity, 2 through 6"`
+	Name           string `json:"name" jsonschema:"Regular thing name, or an empty string for an unfilled vacancy"`
+	Price          int    `json:"price" jsonschema:"Regular price in coins, 1 through max_price, or 0 for an unfilled vacancy"`
+	Stock          int    `json:"stock" jsonschema:"Regular quantity, 2 through 6, or 0 for an unfilled vacancy"`
 	Reason         string `json:"reason" jsonschema:"Why offer or skip this thing, as a short clause after because. Omit the action and before/after values. 100 characters maximum."`
 	RotationReason string `json:"rotation_reason,omitempty" jsonschema:"When replacing a regular, why give the outgoing thing a break? A separate clause after because, 100 characters maximum."`
 	Evidence       []int  `json:"evidence,omitempty" jsonschema:"Two 1-based recent_chat indices for an invented regular, unless it exactly matches requested_items"`
-	Empty          bool   `json:"empty,omitempty" jsonschema:"Skip this delivery without changing the regular order"`
+	Empty          bool   `json:"empty,omitempty" jsonschema:"Leave this position empty. Copy its name, price and stock from the report. Never skip a pin."`
 	Weekly         *struct {
 		Name  string `json:"name"`
 		Price int    `json:"price"`
@@ -215,6 +216,9 @@ func plainText(v string, limit int) bool {
 }
 
 func validate(p database.VendingProposal, c database.VendingSettings) error {
+	if err := validateShelf(p.Items, c); err != nil {
+		return err
+	}
 	if p.Modifier != nil {
 		if p.Items == p.Modifier.Base {
 			return errors.New("change at least one shelf for this modifier")
@@ -223,7 +227,7 @@ func validate(p database.VendingProposal, c database.VendingSettings) error {
 			return fmt.Errorf("normal lineup: %w", err)
 		}
 	}
-	return validateShelf(p.Items, c)
+	return nil
 }
 
 func validateItem(code string, s database.VendingItem, c database.VendingSettings) error {
@@ -244,8 +248,12 @@ func validateItem(code string, s database.VendingItem, c database.VendingSetting
 
 func validateShelf(items database.VendingShelf, c database.VendingSettings) error {
 	seen := map[string]bool{}
-	affordable := 0
+	stocked, affordable := 0, 0
 	for j, s := range items {
+		// A moderation wipe may leave the shelf colour behind.
+		if s == (database.VendingItem{Color: s.Color}) {
+			continue
+		}
 		if err := validateItem(codes[j], s, c); err != nil {
 			return err
 		}
@@ -253,12 +261,22 @@ func validateShelf(items database.VendingShelf, c database.VendingSettings) erro
 		if seen[key] {
 			return fmt.Errorf("%s needs a distinct, plain name (up to 100 characters)", codes[j])
 		}
-		if !s.Skipped && int64(s.Price) <= min(c.Allowance, c.RegularCap) {
+		seen[key] = true
+		if s.Skipped {
+			continue
+		}
+		stocked++
+		if int64(s.Price) <= min(c.Allowance, c.RegularCap) {
 			affordable++
 		}
-		seen[key] = true
 	}
-	if affordable < 2 {
+	if stocked == 0 {
+		return errors.New("stock at least one shelf")
+	}
+	if stocked == 1 && affordable == 0 {
+		return errors.New("keep the only stocked thing within the weekly allowance")
+	}
+	if stocked > 1 && affordable < 2 {
 		return errors.New("keep at least two things in stock within the weekly allowance")
 	}
 	return nil
@@ -294,7 +312,7 @@ func (v *suggestion) proposal(st database.VendingMachine, r report) (*database.V
 		}
 		p.Modifier = &database.VendingEffect{Name: v.Modifier}
 	}
-	swaps, invented := 0, 0
+	swaps, invented, stocked := 0, 0, 0
 	for j, s := range v.Shelves {
 		slot := r.Shelves[j]
 		name := database.NormalizeScoreItemName(s.Name)
@@ -304,8 +322,18 @@ func (v *suggestion) proposal(st database.VendingMachine, r report) (*database.V
 		if !safeText(s.Reason) || !safeText(s.RotationReason) {
 			return nil, fmt.Errorf("%s needs a plain explanation of at most 100 characters", codes[j])
 		}
-		if s.Empty && (slot.Pinned || slot.Name == "" || s.Weekly != nil || name != slot.Name || s.Stock != slot.Stock || s.Price != slot.Price) {
-			return nil, errors.New("an empty shelf must keep its unpinned regular order without a weekly variation")
+		if s.Empty {
+			if slot.Pinned || s.Weekly != nil || name != slot.Name || s.Stock != slot.Stock || s.Price != slot.Price {
+				return nil, fmt.Errorf("%s: only leave an unpinned shelf empty; copy its name, price and stock without a weekly variation", codes[j])
+			}
+			if slot.Name == "" {
+				continue
+			}
+		} else {
+			if name == "" {
+				return nil, fmt.Errorf("%s needs a name or empty=true", codes[j])
+			}
+			stocked++
 		}
 		if name != slot.Name {
 			if !slot.Replace {
@@ -353,13 +381,17 @@ func (v *suggestion) proposal(st database.VendingMachine, r report) (*database.V
 		item.Skipped = s.Empty
 		if w := s.Weekly; w != nil {
 			item.Name = database.NormalizeScoreItemName(w.Name)
-			if p.Modifier == nil || slot.Pinned && item.Name != name {
+			if p.Modifier == nil || item.Name == "" || slot.Pinned && item.Name != name {
 				return nil, errors.New("ineligible weekly variation")
 			}
 			item.Stock, item.Price = w.Stock, w.Price
 		}
 		p.Items[j] = item
 		p.Reasons[j] = s.Reason
+	}
+	// The cap is for Lilly's submissions, not subsequent admin edits.
+	if r.MaxStockedShelves > 0 && stocked > r.MaxStockedShelves {
+		return nil, fmt.Errorf("stocked %d shelves; the maximum including pins is %d. Use empty=true on the remaining shelves", stocked, r.MaxStockedShelves)
 	}
 	if err := validate(p, st.Settings); err != nil {
 		return nil, err
@@ -369,15 +401,10 @@ func (v *suggestion) proposal(st database.VendingMachine, r report) (*database.V
 
 func starter(st database.VendingMachine) database.VendingProposal {
 	p := database.VendingProposal{Manual: true, Items: normalShelf(st)}
-	for j, s := range p.Items {
-		if s.Name != "" {
-			continue
-		}
-		for _, n := range st.StarterNames {
-			if !slices.ContainsFunc(p.Items[:], func(it database.VendingItem) bool { return strings.EqualFold(n, it.Name) }) {
-				p.Items[j] = database.VendingItem{Name: n, Price: 1, Stock: 4, Color: colours[j]}
-				break
-			}
+	// Seed a new shop, but don't fill deliberate gaps in a saved lineup.
+	if !slices.ContainsFunc(p.Items[:], func(s database.VendingItem) bool { return s.Name != "" }) {
+		for j, name := range st.StarterNames[:min(len(st.StarterNames), len(p.Items))] {
+			p.Items[j] = database.VendingItem{Name: name, Price: 1, Stock: 4, Color: colours[j]}
 		}
 	}
 	if next := st.NextModifier; next != nil && next.Name != "" {
@@ -390,21 +417,26 @@ func (m *Module) buildProposal(ctx context.Context, guild string, st database.Ve
 	if m.ask == nil {
 		return nil, errors.New("drafts unavailable")
 	}
+	timeout := time.Duration(st.Settings.ProposalTimeoutMinutes) * time.Minute
+	first, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	things, err := m.db.GetScoreItemCirculation(guild)
 	if err != nil {
 		return nil, err
 	}
 	r := stockReport(st, things)
-	samples, counts, err := m.chatSamples(ctx, guild, st.Settings)
+	samples, counts, err := m.chatSamples(first, guild, st.Settings)
 	if err != nil {
 		return nil, err
 	}
 	r.RecentChat = samples
-	p, err := m.requestOrder(ctx, st, r, instructions)
+	p, err := m.requestOrder(first, st, r, instructions)
 	if errors.Is(err, errInvalidDraft) && ctx.Err() == nil {
-		// A fresh session gets the same snapshot, not another read of Discord.
+		// Give the retry a fresh deadline but reuse the same Discord snapshot.
 		m.cfg.Logger.Warnf("vending: retrying proposal: %v", err)
-		p, err = m.requestOrder(ctx, st, r, instructions+"\nThe previous draft was rejected: "+err.Error()+". Call stock_report, then submit_restock with all six shelves.")
+		retry, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		p, err = m.requestOrder(retry, st, r, instructions+"\nThe previous draft was rejected: "+err.Error()+". Call stock_report, then submit_restock with all six shelves.")
 	}
 	if err != nil {
 		return nil, err
@@ -414,6 +446,9 @@ func (m *Module) buildProposal(ctx context.Context, guild string, st database.Ve
 }
 
 func (m *Module) requestOrder(ctx context.Context, st database.VendingMachine, r report, prompt string) (*database.VendingProposal, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Tool calls can overlap. Only the first valid submission in this session
 	// is eligible for review. No tool publishes or changes the machine.
 	var mu sync.Mutex
@@ -428,7 +463,7 @@ func (m *Module) requestOrder(ctx context.Context, st database.VendingMachine, r
 			return r, nil
 		})
 	stock.SkipPermission = true
-	submit := copilot.DefineTool("submit_restock", "Submit a complete six-shelf draft for admin review. This does not approve the order or change live stock.",
+	submit := copilot.DefineTool("submit_restock", "Submit all six positions, including empty ones, within max_stocked_shelves if set. This does not approve the order or change live stock.",
 		func(order suggestion, _ copilot.ToolInvocation) (copilot.ToolResult, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -456,7 +491,15 @@ func (m *Module) requestOrder(ctx context.Context, st database.VendingMachine, r
 		}
 		return submitted, nil
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
+		// Classify timeouts without logging the SDK's potentially private text.
+		var timeout interface{ Timeout() bool }
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
+			return nil, context.DeadlineExceeded
+		}
 		return nil, errors.New("draft session failed")
 	}
 	if !read {
@@ -476,6 +519,7 @@ func (m *Module) requestOrder(ctx context.Context, st database.VendingMachine, r
 
 type proposalBuild struct {
 	startKey, buildingKey string
+	timeoutMinutes        int64
 	done                  chan struct{}
 	err                   error
 }
@@ -500,19 +544,23 @@ func (m *Module) startProposal(guild, key string) (*proposalBuild, error) {
 	if err != nil {
 		return nil, err
 	}
-	build := &proposalBuild{startKey: key, buildingKey: snapshot.ReviewKey, done: make(chan struct{})}
+	build := &proposalBuild{
+		startKey: key, buildingKey: snapshot.ReviewKey,
+		timeoutMinutes: snapshot.Settings.ProposalTimeoutMinutes, done: make(chan struct{}),
+	}
 	m.build = build
 	m.refresh()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		proposal, err := m.buildProposal(ctx, guild, snapshot)
+		started := time.Now()
+		proposal, err := m.buildProposal(context.Background(), guild, snapshot)
 		if err != nil {
-			m.cfg.Logger.Warnf("vending: proposal not available: %v", err)
+			m.cfg.Logger.Warnf("vending: proposal not available after %s: %v", time.Since(started).Round(time.Second), err)
 		}
 		build.err = m.finishProposal(guild, snapshot.ReviewKey, proposal, err)
 		if build.err != nil {
 			m.cfg.Logger.Warnf("vending: publish draft: %v", build.err)
+		} else {
+			m.refresh()
 		}
 		m.mu.Lock()
 		if m.build == build {
@@ -525,12 +573,14 @@ func (m *Module) startProposal(guild, key string) (*proposalBuild, error) {
 }
 
 func (m *Module) finishProposal(guild, key string, p *database.VendingProposal, cause error) error {
-	err := m.db.UpdateVending(guild, func(st *database.VendingMachine) error {
+	return m.db.UpdateVending(guild, func(st *database.VendingMachine) error {
 		if key != st.ReviewKey || st.BuildingSince == 0 {
 			return database.ErrVendingStale
 		}
 		st.BuildingSince = 0
-		if errors.Is(cause, errInvalidDraft) {
+		if errors.Is(cause, context.DeadlineExceeded) {
+			st.ChangeReview("timed-out")
+		} else if errors.Is(cause, errInvalidDraft) {
 			st.ChangeReview("invalid-order")
 		} else if p == nil {
 			st.ChangeReview("failed")
@@ -540,10 +590,6 @@ func (m *Module) finishProposal(guild, key string, p *database.VendingProposal, 
 		}
 		return nil
 	})
-	if err == nil {
-		m.refresh()
-	}
-	return err
 }
 
 func approve(st *database.VendingMachine, user string, now time.Time, force bool) error {
@@ -577,8 +623,8 @@ func approve(st *database.VendingMachine, user string, now time.Time, force bool
 }
 
 // Recheck visibility at read time, not just when the allowlist was saved.
-func (m *Module) checkChannel(guild, id, kind string) error {
-	ch, err := m.session.Channel(id)
+func (m *Module) checkChannel(guild, id, kind string, opts ...discordgo.RequestOption) error {
+	ch, err := m.session.Channel(id, opts...)
 	if err != nil {
 		return err
 	}
@@ -588,7 +634,7 @@ func (m *Module) checkChannel(guild, id, kind string) error {
 	if kind == "panel" {
 		return nil
 	}
-	roles, err := m.session.GuildRoles(guild)
+	roles, err := m.session.GuildRoles(guild, opts...)
 	if err != nil {
 		return err
 	}
@@ -651,7 +697,7 @@ func (m *Module) chatSamples(ctx context.Context, guild string, c database.Vendi
 }
 
 func (m *Module) ideaMessages(ctx context.Context, guild, channel string, cutoff time.Time) ([]*discordgo.Message, error) {
-	if err := m.checkChannel(guild, channel, "ideas"); err != nil {
+	if err := m.checkChannel(guild, channel, "ideas", discordgo.WithContext(ctx)); err != nil {
 		return nil, err
 	}
 	var messages []*discordgo.Message

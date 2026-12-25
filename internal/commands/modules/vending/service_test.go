@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf16"
 
@@ -257,15 +258,106 @@ func TestOpeningDuringRestockSharesThePendingDraft(t *testing.T) {
 
 func TestRestockFailureOffersManualDraftInPlace(t *testing.T) {
 	m := testMachine(t)
+	m.ask = func(context.Context, string, []copilot.Tool) (string, error) {
+		return "", fmt.Errorf("private session details")
+	}
 	out, err := dispatch(m, component("9", "next", true))
 	require.NoError(t, err)
 	require.Contains(t, out.Embeds[0].Description, "couldn't finish")
+	require.NotContains(t, out.Embeds[0].Description, "timed out")
+	require.NotContains(t, out.Embeds[0].Description, "private session details")
 	manual, err := dispatch(m, component("9", firstButton(out), true))
 	require.NoError(t, err)
 	require.Contains(t, manual.Embeds[0].Description, "Early preview")
 	resumed, err := dispatch(m, vendingCommand("propose", discordgo.PermissionAdministrator))
 	require.NoError(t, err)
 	require.Equal(t, manual.Components, resumed.Components)
+}
+
+func TestRestockRetryGetsItsOwnDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := testMachine(t)
+		require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+			st.Waiting = true
+			return nil
+		}))
+		start := time.Now()
+		attempts := 0
+		m.ask = func(ctx context.Context, _ string, _ []copilot.Tool) (string, error) {
+			attempts++
+			if attempts == 1 {
+				time.Sleep(4 * time.Minute)
+				return "", nil // No valid order, so Lilly gets one retry.
+			}
+			<-ctx.Done()
+			return "", fmt.Errorf("session stopped without wrapping the deadline")
+		}
+		out, err := dispatch(m, component("9", "next", true))
+		require.NoError(t, err)
+		require.Equal(t, 2, attempts)
+		require.Equal(t, 9*time.Minute, time.Since(start))
+		st, err := m.db.Vending("1")
+		require.NoError(t, err)
+		require.Zero(t, st.BuildingSince)
+		require.True(t, st.Waiting)
+		require.Nil(t, st.Proposal)
+		require.Contains(t, out.Embeds[0].Description, "timed out")
+		require.Contains(t, out.Embeds[0].Description, "Out of order")
+		require.Equal(t, reviewMessage(st).Embeds, out.Embeds)
+		require.Equal(t, "manual:"+st.ReviewKey, firstButton(out))
+		require.True(t, st.InvalidateReview(), "settings changes must retire a timeout card")
+	})
+}
+
+func TestTimedOutReplacementKeepsPreviousDraft(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	_, err = dispatch(m, component("9", "manual:"+st.ReviewKey, true))
+	require.NoError(t, err)
+	before, err := m.db.Vending("1")
+	require.NoError(t, err)
+	m.ask = func(context.Context, string, []copilot.Tool) (string, error) {
+		return "", fmt.Errorf("waiting for session: %w", context.DeadlineExceeded)
+	}
+	confirm, err := dispatch(m, component("9", "retry:"+before.ReviewKey, true))
+	require.NoError(t, err)
+	out, err := dispatch(m, component("9", firstButton(confirm), true))
+	require.NoError(t, err)
+	after, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Equal(t, before.Proposal, after.Proposal)
+	require.Equal(t, before.Items, after.Items)
+	require.Contains(t, out.Embeds[0].Description, "timed out")
+	require.Contains(t, out.Embeds[0].Description, "previous draft is still here")
+	require.Equal(t, reviewMessage(after).Embeds[0].Description, out.Embeds[0].Description)
+}
+
+func TestRestockRecoveryWaitsForBothAttempts(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Panel.Dirty = false
+		st.Settings.ProposalTimeoutMinutes = 7
+		st.ChangeReview("building")
+		st.Review = database.VendingMessage{Channel: "3", ID: "5"}
+		st.BuildingSince = friday.Unix()
+		return nil
+	}))
+	mockDelivery(t, m, func(r *http.Request) (*http.Response, error) {
+		return jsonResponse(`{"id":"5","channel_id":"3"}`), nil
+	})
+	m.now = func() time.Time { return friday.Add(14 * time.Minute) }
+	require.NoError(t, m.tick())
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Equal(t, "building", st.ReviewStatus)
+
+	m.now = func() time.Time { return friday.Add(15 * time.Minute) }
+	require.NoError(t, m.tick())
+	st, err = m.db.Vending("1")
+	require.NoError(t, err)
+	require.Zero(t, st.BuildingSince)
+	require.Contains(t, reviewMessage(st).Embeds[0].Description, "timed out")
 }
 
 func TestReopeningShelfUsesSavedValuesAndFreshFields(t *testing.T) {
@@ -393,6 +485,67 @@ func TestAdminReplacementClearsPinButPriceEditsKeepIt(t *testing.T) {
 	require.Equal(t, "pretzel", st.Items[1].Name)
 	require.False(t, st.Items[1].Pinned)
 	require.True(t, stockReport(st, nil).Shelves[1].Replace)
+}
+
+func TestEmptyAnyDraftShelfBeforeApproval(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Waiting = true
+		st.Items[0].Pinned = true
+		st.Items[1] = database.VendingItem{}
+		p := starter(*st)
+		p.Modifier = &database.VendingEffect{Name: "Sticky", Base: p.Items}
+		p.Items[2].Name = "sticky student loans"
+		p.Items[1].Name = "umbrella"
+		p.Additions[1] = &database.VendingAddition{FromChat: true}
+		p.Reasons[1] = "a rainy day"
+		st.Proposal = &p
+		st.ChangeReview("ready")
+		return nil
+	}))
+	before, err := m.db.Vending("1")
+	require.NoError(t, err)
+	editor, err := preview(before)
+	require.NoError(t, err)
+	require.Len(t, editor.Components, 5)
+	menu := editor.Components[2].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+	require.Equal(t, "Empty a shelf", menu.Placeholder)
+	require.Len(t, menu.Options, 6)
+	first := strings.TrimPrefix(menu.CustomID, prefix)
+	denied, err := dispatch(m, component("8", first, false, "A1"))
+	require.NoError(t, err)
+	require.Contains(t, denied.Content, "Administrator")
+	st := before
+	for j := range codes {
+		menu := editor.Components[2].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+		editor, err = dispatch(m, component("9", strings.TrimPrefix(menu.CustomID, prefix), true, menu.Options[j].Value))
+		require.NoError(t, err)
+		st, err = m.db.Vending("1")
+		require.NoError(t, err)
+		require.Equal(t, before.Items, st.Items)
+		require.Equal(t, database.VendingItem{}, st.Proposal.Items[j])
+		require.Nil(t, st.Proposal.Additions[j])
+		require.Empty(t, st.Proposal.Reasons[j])
+		if st.Proposal.Modifier != nil {
+			require.Equal(t, database.VendingItem{}, st.Proposal.Modifier.Base[j])
+		}
+		if j == 0 {
+			require.Contains(t, editor.Embeds[0].Description, "Emptied by an admin")
+			_, err = dispatch(m, component("9", first, true, "B3"))
+			require.ErrorIs(t, err, database.ErrVendingStale)
+		}
+		if j == 4 {
+			single := st
+			require.NoError(t, approve(&single, "9", friday, false))
+			require.Len(t, shelfPicker(single, false).Options, 1)
+			require.Empty(t, normalShelf(single)[0].Name)
+			require.Empty(t, starter(single).Items[0].Name)
+		}
+	}
+	require.Contains(t, editor.Embeds[0].Description, "Total stock: 0")
+	require.ErrorContains(t, approve(&st, "9", friday, false), "at least one shelf")
+	require.True(t, st.Waiting)
+	require.Equal(t, before.Items, st.Items)
 }
 
 func TestOpeningAtRolloverReplacesTheEarlyPreviewOnce(t *testing.T) {

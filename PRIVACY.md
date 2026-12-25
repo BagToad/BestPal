@@ -1,6 +1,6 @@
 # BestPal Privacy Policy
 
-Last updated: December 17, 2026
+Last updated: December 24, 2026
 
 BestPal is a community bot operated for the r/GamerPals Discord server. This
 policy explains what Discord data BestPal processes, why it is used, how long
@@ -32,6 +32,20 @@ Discord data is used only to operate GamerPals community features, including:
 - Moderator-requested search exports and channel transcripts.
 - A role-gated assistant that responds when an authorized member explicitly
   mentions it.
+- Weekly and administrator-requested proposals for Lilly's Pad. These use
+  general thing names, prices, aggregate sales, stock and eligible moderator-written
+  modifier prompts. For each thing, Lilly sees the total copies held, the
+  number of holders and how many hold more than one. The report does not
+  include individual holdings, buyer identities or wallet balances.
+  Chat suggestions are off by default. After notifying members, an
+  administrator can select up to five public text channels for ideas.
+  Each new proposal from Lilly samples up to 500 messages per selected
+  channel from the last seven days. DMs, threads, the review channel,
+  attachments and bot messages are not used. The private review shows how
+  many messages were shared with Lilly per channel. Separately, when a
+  member @mentions Lilly to ask for a thing or request stock, Lilly treats
+  it as a vending suggestion even when chat history is off. Members'
+  messages are not used to set individual prices or decide who can buy.
 
 ## Storage and retention
 
@@ -49,14 +63,34 @@ Discord data is used only to operate GamerPals community features, including:
 - Images checked by ScamGuard are processed in memory and discarded. BestPal
   stores only perceptual hashes of moderator-designated scam images.
 - Application log files, when enabled, are deleted after three days.
+- Gift offers expire after ten minutes or are removed when the bot sees
+  the open offer's message deleted. Completed or expired offers are
+  removed after the Discord message is updated. Vending stores wallet
+  balances, approved stock, up to eight scheduled weeks of per-thing
+  prices, stock and sales totals, and the pending proposal. It keeps reasons,
+  per-channel message counts and whether an addition came from chat, not
+  the sampled chats. Direct requests store the item name, not the requester
+  or the original message, until a proposal that considered it is approved
+  or the thing is wiped or renamed.
+  Obsolete vending controls are removed using the bot's own messages in
+  the configured panel and review channels. Failed cleanups keep channel
+  and message IDs for retry. Modifier prompts stay until edited or deleted.
+  A queued copy stays until replaced or approved.
+  Purchase and wallet adjustment history is pruned at weekly rollover
+  after 90 days. Bonus reasons are also posted to the admin channel.
 
 ## Service providers
 
 BestPal uses:
 
 - Microsoft Azure to host the application and its encrypted storage.
-- GitHub Copilot for on-demand inference when an authorized member explicitly
-  invokes the role-gated assistant.
+- GitHub Copilot for on-demand assistant requests and Lilly's Pad restock
+  proposals. If chat suggestions are enabled, the bot filters mentions,
+  links and identifiers and masks sampled author names before sending
+  message text for inference. Custom emoji names can be included without
+  their Discord IDs. The bot does not save the source chats in
+  its database. It requests deletion of the temporary proposal session
+  when finished. An administrator reviews the proposed items before sale.
 - GitHub Models for inference when BestPal automatically summarizes a closed
   support ticket, or when a member invokes translation, introduction rollup,
   or emoji-response features. The applicable message content is sent with each

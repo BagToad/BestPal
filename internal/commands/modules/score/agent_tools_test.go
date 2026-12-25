@@ -52,8 +52,8 @@ func TestAgentTools_ExposesExpectedTools(t *testing.T) {
 
 func TestAgentTools_UserThings(t *testing.T) {
 	m, _ := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("Horses"), countOpt(24)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("zebras")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("Horses"), countOpt(24)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("zebras")))
 	registerCaller(t, "sess-user", agentctx.Caller{UserID: "asker", GuildID: "guild1"})
 
 	res := callThingsTool(t, m, "get_user_things", "sess-user", map[string]any{"user_id": "<@user1>", "thing": "  horses "})
@@ -79,7 +79,7 @@ func TestAgentTools_UserThings(t *testing.T) {
 
 func TestAgentTools_SelfThingsUsesHostCaller(t *testing.T) {
 	m, _ := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(3)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(3)))
 	registerCaller(t, "sess-self", agentctx.Caller{UserID: "user1", GuildID: "guild1"})
 
 	res := callThingsTool(t, m, "get_self_things", "sess-self", map[string]any{"thing": "HORSES"})
@@ -93,7 +93,7 @@ func TestAgentTools_SelfThingsUsesHostCaller(t *testing.T) {
 
 func TestAgentTools_ScopedToCallerGuild(t *testing.T) {
 	m, _ := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses")))
 	registerCaller(t, "sess-other", agentctx.Caller{UserID: "user1", GuildID: "guild2"})
 	registerCaller(t, "sess-dm", agentctx.Caller{UserID: "user1"})
 
@@ -107,7 +107,7 @@ func TestAgentTools_ScopedToCallerGuild(t *testing.T) {
 func TestAgentTools_ListTruncated(t *testing.T) {
 	m, _ := newTestModule(t, nil)
 	for n := 0; n < maxAgentThings+5; n++ {
-		m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("thing"+string(rune('A'+n%26))+string(rune('a'+n/26)))))
+		m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("thing"+string(rune('A'+n%26))+string(rune('a'+n/26)))))
 	}
 
 	res := m.lookupThings("guild1", "user1", "")
@@ -138,9 +138,9 @@ func callListThingsTool(t *testing.T, m *Module, sessionID string, args map[stri
 
 func TestAgentTools_ListThings(t *testing.T) {
 	m, _ := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("Horses")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("horses")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("cookies")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("Horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("horses")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("cookies")))
 	registerCaller(t, "sess-list", agentctx.Caller{UserID: "asker", GuildID: "guild1"})
 	registerCaller(t, "sess-list-other", agentctx.Caller{UserID: "asker", GuildID: "guild2"})
 	registerCaller(t, "sess-list-dm", agentctx.Caller{UserID: "asker"})
@@ -164,9 +164,9 @@ func TestAgentTools_ListThings(t *testing.T) {
 
 func TestAgentTools_MissSuggestsSimilarNames(t *testing.T) {
 	m, _ := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("horses"), countOpt(4)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("seahorse")))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("cookies")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("horses"), countOpt(4)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("seahorse")))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("cookies")))
 
 	res := m.lookupThings("guild1", "user1", "horse")
 	assert.Equal(t, "none", res.Status)
@@ -192,10 +192,10 @@ func callLeaderboardTool(t *testing.T, m *Module, sessionID string, args map[str
 
 func TestAgentTools_Leaderboard(t *testing.T) {
 	m, c := newTestModule(t, nil)
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user1"), thingOpt("Horses"), countOpt(5)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user2"), thingOpt("horses"), countOpt(9)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("user3"), thingOpt("horses"), countOpt(5)))
-	m.handleGive(nil, interaction("give", "mod1", userOpt("gone"), thingOpt("horses"), countOpt(100)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user1"), thingOpt("Horses"), countOpt(5)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user2"), thingOpt("horses"), countOpt(9)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("user3"), thingOpt("horses"), countOpt(5)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("gone"), thingOpt("horses"), countOpt(100)))
 	c.left = map[string]bool{"gone": true}
 	registerCaller(t, "sess-lb", agentctx.Caller{UserID: "user1", GuildID: "guild1"})
 	registerCaller(t, "sess-lb-dm", agentctx.Caller{UserID: "user1"})
@@ -220,9 +220,9 @@ func TestAgentTools_Leaderboard(t *testing.T) {
 func TestAgentTools_LeaderboardIncludesCallerOutsideTop(t *testing.T) {
 	m, _ := newTestModule(t, nil)
 	for n := 0; n < leaderboardSize; n++ {
-		m.handleGive(nil, interaction("give", "mod1", userOpt(fmt.Sprintf("top%02d", n)), thingOpt("horses"), countOpt(10)))
+		m.handleThings(nil, thingsCmd("grant", userOpt(fmt.Sprintf("top%02d", n)), thingOpt("horses"), countOpt(10)))
 	}
-	m.handleGive(nil, interaction("give", "mod1", userOpt("asker"), thingOpt("horses"), countOpt(2)))
+	m.handleThings(nil, thingsCmd("grant", userOpt("asker"), thingOpt("horses"), countOpt(2)))
 	registerCaller(t, "sess-lb-rank", agentctx.Caller{UserID: "asker", GuildID: "guild1"})
 	registerCaller(t, "sess-lb-none", agentctx.Caller{UserID: "nobody", GuildID: "guild1"})
 

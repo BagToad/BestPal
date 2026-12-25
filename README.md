@@ -19,6 +19,7 @@ environment (see `config.example.yaml`).
 | `/game-thread` | Autocomplete search for LFG game threads |
 | `/lfg now` | Mark yourself as "Looking NOW" inside an LFG thread |
 | `/score` | See what someone has (optional `collection`, e.g. `Holiday 2026`) |
+| `/give` | Offer a general thing you own to another member. They have 10 minutes to accept. |
 | `/leaderboard` | See who has the most of something (optional `collection`) |
 | `/things` | Pull 3 random things out of the hat (optional `collection`) |
 | `/advent` | See your Advent Calendar set progress (`detailed: true` for your full inventory) |
@@ -45,8 +46,10 @@ environment (see `config.example.yaml`).
 | `/lfg refresh-thread-cache` | Rebuild LFG thread cache (includes archived) |
 | `/userstats` | Show server member statistics |
 | `/search` | Search server messages (Discord search API) and export result pages as a CSV spreadsheet; `page_start`/`page_end` pick a page range (25 results/page) |
-| `/give` / `/take` | Give or take things from a user |
+| `/managethings grant` / `/take` | Grant or take things without spending your own |
 | `/managethings rename` / `wipe` | Rename or wipe a thing for everyone |
+| `/vending-bonus` | Confirm a bonus coin grant with a reason, if enabled by an administrator |
+| `/vending manage` | Open **Modifiers** to add, edit or delete reusable restock prompts for Lilly |
 | `/squad-admin` | Squads: `status`, `dryrun`, `run-now`, `user`, `create`, `add`, `remove`, `delete`, `queue-remove`, `refresh-permissions`, `intro-backfill` |
 
 ### Administrator (Administrator Permission)
@@ -57,6 +60,8 @@ environment (see `config.example.yaml`).
 | `/spawn-bowl` | Put out a trick-or-treat candy bowl now (Manage Server) |
 | `/reset-bowl` | Refill and reopen a candy bowl by message ID or link (Manage Server) |
 | `/debug-empty-bowl` | Debug: drain an active candy bowl, logging grabs like real players. `mode`: empty now so TRICK! shows (default), or leave the last treat to grab yourself (Administrator) |
+| `/vending manage` | Set up Lilly's Pad, adjust shelves and wallets, review deliveries or mark the machine out of order |
+| `/vending propose` | Start or resume the next restock, just like **Next delivery** in `/vending manage` |
 
 ### Moderator (requires Ban Members)
 | Command | Description |
@@ -74,6 +79,143 @@ environment (see `config.example.yaml`).
 |--------|---------|
 | `welcome` | Scheduled member welcome tasks |
 | `say` | Dispatch scheduled anonymous messages |
+
+## Lilly's Pad
+
+1. Run `/vending manage` as an administrator. Choose a panel channel and
+   a separate private review channel. Give the bot permission to view both,
+   send messages, embed links, attach files and read history.
+2. Select **Next delivery** or run `/vending propose`. Lilly prepares the
+   first draft. Use **Approve restock** to open the machine.
+3. In **Settings**, choose a schedule (default Friday at 18:00 in
+   `America/Chicago`), allowance, regular coin cap and restock rules. Chat
+   history is off by default. Notify members before selecting any public
+   channels for ideas. See [PRIVACY.md](PRIVACY.md).
+
+Each rectangle is one unit. Pixel labels beside the shelf codes shrink
+or wrap to fit. Letters and emoji use the same monochrome font. Some
+joined emoji appear as separate symbols. Pick a thing to see the price
+and confirm privately. If you cancel or the confirmation expires, you
+can pick the same shelf again. Purchases go straight into `/score`,
+not a separate collection.
+
+The open panel loops for 32 seconds. Long names scroll one at a time
+at 25 pixels per second. The first frame shows the full names when
+autoplay is off. Closed panels and private previews stay still.
+The weather follows the machine's time zone: snow from December,
+rain from March, sunshine from June and falling leaves from September.
+
+**My coins** shows your total balance privately, including bonus coins.
+New machines add one coin a week and let players save up to three regular
+coins. Existing machines keep their settings. Change the cap under
+**Settings > Economy**. Optional moderator bonuses can exceed the cap.
+They are spent first and expire at the next weekly top-up. Buy as often
+as your balance and stock allow.
+
+**Next delivery** and `/vending propose` open the same private editor.
+Lilly starts a draft only if there isn't one. If she's already working
+on it, the editor opens when she's done. Use **Edit A1** through
+**Edit B3** to change a shelf. Reopening a shelf shows its last saved
+values, not cancelled edits. Use **Ask Lilly again** and confirm to
+replace the draft. To start without Lilly, choose **Build manually**
+in `/vending manage`.
+
+At the scheduled time the machine goes **Out of order**. Lilly replaces
+any early preview with a fresh proposal. Each new proposal gets its own
+admin message. Edits and approval update that message. Only the latest
+proposal can be approved. Superseded posts lose their controls. **Reject**
+leaves a short receipt, even for a failed proposal. Dismissing an old
+message never rejects a newer draft. An hourly check catches stray buttons.
+
+If Discord can't update the public panel, the approval stays saved.
+The receipt shows the update is pending until the panel is live. Reposts
+also retry cleanup of the old message without posting another copy.
+
+The editor and admin message group new things from chat, returning
+things, rotations, weekly modifiers and things staying on the shelves.
+Each offer shows its cost, stock and reason. Price and stock changes
+compare the proposed order with the previous regular order, not the
+number of units left. A temporary variant doesn't count as a rotation.
+
+For each new proposal Lilly reads up to 500 messages per selected ideas
+channel from the past seven days. The review shows how many passed the
+filters per channel and flags channels she couldn't read.
+
+Lilly submits all six shelves together. She can correct an invalid order
+before it reaches review. If there is still no valid order, the bot retries
+once with the same stock report and chat sample. A failed replacement
+leaves the previous draft available. A valid submission still counts if
+Lilly's final reply times out.
+
+Members who can @mention Lilly can ask her for a thing, even a new one.
+"Can I have a horse?" counts as a suggestion for the next shipment.
+There's no need to mention the machine or enable chat history.
+Lilly can give it a rare appearance, choose the quantity or pass.
+A suggestion never reserves anything or changes a pending order.
+The machine holds up to 50 distinct requests. Repeats don't add weight.
+Approving a draft from Lilly clears the requests she saw, not later ones.
+
+Lilly can bring back any eligible general thing that members hold, even
+if nobody mentioned it this week. Buying the same thing adds to your
+existing `/score` and `/leaderboard` count. There can be one new regular
+per order. Apart from exact member requests, inventions need two distinct
+messages from the ideas channels.
+
+For restocks, `price_history` shows Lilly each offer's price and how many
+units sold out of the quantity stocked. `sales_by_price` compares sales,
+sellouts and coins spent at each price. Both cover the last eight scheduled
+weeks, for one thing or the whole machine. Modifier weeks are separate.
+Skipped shelves and incomplete weeks don't count. Older sales without a
+recorded price stay unpriced.
+
+Sales inform the order without forcing a refill or a replacement. Lilly
+can rotate one occupied, unpinned shelf, even after a sellout. Stocked
+shelves get 2 to 6 units at 1 to 3 coins. Without bonuses, prices cannot
+exceed the regular cap. At least two stocked choices must be affordable
+on one weekly allowance. Admins can repair prices one shelf at a time
+before approving the full order. Replacing a pinned thing removes its pin.
+
+`/managethings wipe` also removes a thing from stock, pending requests
+and automatic starter choices, even if nobody owns it. This doesn't
+prevent a new request or a deliberate addition later.
+
+An unpinned regular can skip one delivery. To do this in the preview,
+keep its name and price and enter `0` for stock. The shelf stays blank
+and unavailable to buy. The next order starts from its usual quantity.
+Missing a delivery doesn't count as a week of poor sales.
+
+In `/vending manage`, moderators can open **Modifiers** to save a public
+name and a prompt like "Some things are sticky this week." The starter
+prompts are editable too. Sticky asks Lilly to prefix the original name
+with `sticky `, Factory Seconds offers slightly damaged things for one
+coin, and Supply chain issues can mean a substitute or an empty shelf.
+These are prompts, not formulas. The other sections require Administrator.
+
+Administrators can turn automatic modifiers on or off in **Settings >
+Restock rules** and set the number of normal weeks between them.
+In `/vending manage` or the editor, leave the choice to Lilly, skip a
+restock's modifier or queue a specific prompt, even with automatic
+selection off. A queued choice survives retries. It applies once, when
+the restock is approved.
+The next delivery starts from the normal shelves. Edits to a regular
+shelf in Lilly's proposal carry over even when another shelf has a
+weekly variant. Bought variants like `sticky horse` stay in `/score`
+and can be given away with `/give`.
+
+To deliver an early preview, select **Force restock** > **Restock now**.
+This applies that exact preview immediately, including edits and any
+modifier. It doesn't change balances, pay an allowance or move the next
+scheduled restock. Lilly still prepares a fresh proposal at the scheduled
+time.
+
+If Lilly is unavailable, retry or build the restock manually. Maintenance
+is independent: ending it never bypasses approval, and neither a scheduled
+nor a forced restock reopens a machine still under maintenance.
+
+`/give user:@friend thing:hotdog` posts an offer after private confirmation.
+Only the recipient can accept or pass. Only the sender can withdraw.
+Deleting an open offer cancels it without transferring anything.
+Coins and event collections can't be gifted.
 
 ## Quick Start
 
@@ -152,6 +294,10 @@ However, given the complexity of deploying the changes requiring a bot token, IG
 
 Copyright (c) 2025 Kynan Ware all rights reserved.
 
+Lilly's Pad uses [GNU Unifont](https://unifoundry.com/unifont/) under the
+[SIL Open Font License](internal/commands/modules/vending/assets/Unifont-OFL.txt)
+and the [SteelSeries Unifont reader](internal/commands/modules/vending/assets/Unifont-reader-LICENSE.txt)
+under the BSD 3-Clause license.
 
 ## Support
 

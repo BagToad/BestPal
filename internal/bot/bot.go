@@ -26,6 +26,7 @@ import (
 	"gamerpal/internal/commands/modules/scamguard"
 	"gamerpal/internal/commands/modules/score"
 	"gamerpal/internal/commands/modules/squads"
+	"gamerpal/internal/commands/modules/vending"
 	"gamerpal/internal/config"
 	"gamerpal/internal/discordcompat"
 	"gamerpal/internal/events"
@@ -182,9 +183,14 @@ func newWithEngine(cfg *config.Config, session *discordgo.Session, engine guard.
 		events.OnGuildMemberAdd(s, r, cfg)
 	})
 
-	// score module - purges what members hold when they leave.
+	// score module - purge departed members and release deleted offers.
 	if mod, ok := handler.GetModule("score").(*score.Module); ok {
 		session.AddHandler(mod.OnGuildMemberRemove)
+		session.AddHandler(mod.OnMessageDelete)
+		session.AddHandler(mod.OnMessageDeleteBulk)
+	}
+	if mod, ok := handler.GetModule("vending").(*vending.Module); ok {
+		session.AddHandler(mod.OnMessageDelete)
 	}
 	// advent module - cancels a departing member's pending trades.
 	if mod, ok := handler.GetModule("advent").(*advent.Module); ok {

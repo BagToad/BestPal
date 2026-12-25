@@ -165,3 +165,32 @@ func TestInitTablesDropsLegacyIntroductionThreads(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(after), sentinel)
 }
+
+func TestRetiredBoardsArePurgedAndQueuedOnce(t *testing.T) {
+	db := newTestDB(t)
+	_, err := db.conn.Exec(`
+		CREATE TABLE slide_puzzles(guild_id TEXT,channel_id TEXT,message_id TEXT);
+		INSERT INTO slide_puzzles VALUES ('g','c','m');
+		CREATE TABLE slide_puzzle_images(data BLOB);
+		CREATE TABLE slide_puzzle_votes(user_id TEXT);
+		INSERT INTO guild_config (guild_id,key,value) VALUES ('g','slide_puzzle_grid_size','7'),('g','slide_puzzle_round_duration','2h'),('g','keep','yes');`)
+	require.NoError(t, err)
+	require.NoError(t, db.initTables())
+	require.NoError(t, db.initTables())
+	var n int
+	require.NoError(t, db.conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'slide_puzzle%'`).Scan(&n))
+	require.Zero(t, n)
+	cfg, err := db.AllGuildConfig("g")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"keep": "yes"}, cfg)
+	ch, id, ok, err := db.RetiredPanel("g")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "c", ch)
+	require.Equal(t, "m", id)
+	require.NoError(t, db.FinishPanelCleanup("g"))
+	require.NoError(t, db.initTables())
+	_, _, ok, err = db.RetiredPanel("g")
+	require.NoError(t, err)
+	require.False(t, ok)
+}

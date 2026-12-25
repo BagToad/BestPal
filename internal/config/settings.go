@@ -63,9 +63,6 @@ const (
 	KeyTrickOrTreatSpawnInterval = "trick_or_treat_spawn_interval"
 	KeyTrickOrTreatCandyPerClaim = "trick_or_treat_candy_per_claim"
 
-	KeySlidePuzzleGridSize      = "slide_puzzle_grid_size"
-	KeySlidePuzzleRoundDuration = "slide_puzzle_round_duration"
-
 	KeyAdventEnabled        = "advent_enabled"
 	KeyAdventChannelID      = "advent_channel_id"
 	KeyAdventStartDate      = "advent_start_date"
@@ -147,7 +144,7 @@ const (
 	CategoryTrickOrTreat Category = "Trick or Treat"
 	CategoryEvents       Category = "Events"
 	CategoryAdvent       Category = "Advent Calendar"
-	CategorySlidePuzzle  Category = "Slide Puzzle"
+	CategoryVending      Category = "Lilly's Pad"
 	CategorySquads       Category = "Squads"
 	CategoryMisc         Category = "Moderation & Misc"
 )
@@ -163,7 +160,7 @@ var categoryOrder = []Category{
 	CategoryTrickOrTreat,
 	CategoryEvents,
 	CategoryAdvent,
-	CategorySlidePuzzle,
+	CategoryVending,
 	CategorySquads,
 	CategoryMisc,
 }
@@ -212,7 +209,7 @@ type ConfigProvider interface {
 }
 
 // Action is a UI-agnostic descriptor for a one-shot button in a category panel
-// (e.g. "Reset puzzle"). The panel renders it as a button with CustomID; the
+// (e.g. "Manage machine"). The panel renders it as a button with CustomID; the
 // owning module routes and handles the click (and must check permissions).
 type Action struct {
 	Category Category

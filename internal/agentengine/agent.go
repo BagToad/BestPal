@@ -215,6 +215,7 @@ func (a *Agent) run(ctx context.Context, client *copilot.Client, prompt string, 
 	if err != nil {
 		return "", fmt.Errorf("create session: %w", err)
 	}
+	caller.Message = prompt
 	agentctx.Register(sess.SessionID, caller)
 	defer func() {
 		agentctx.Unregister(sess.SessionID)
@@ -233,6 +234,49 @@ func (a *Agent) run(ctx context.Context, client *copilot.Client, prompt string, 
 		return "", fmt.Errorf("unexpected event data type %T", event.Data)
 	}
 	return strings.TrimSpace(data.Content), nil
+}
+
+// RequestDraft runs a one-shot module task, isolated from the mention
+// assistant, its guidance, caller registry and tools. A submission can arrive
+// through a tool without a final text message. The module validates the draft.
+func (a *Agent) RequestDraft(ctx context.Context, instructions string, tools []copilot.Tool) (string, error) {
+	a.clientMu.Lock()
+	client := a.client
+	a.clientMu.Unlock()
+	if client == nil || len(tools) == 0 {
+		return "", fmt.Errorf("draft session unavailable")
+	}
+	names := make([]string, len(tools))
+	for i, t := range tools {
+		names[i] = t.Name
+	}
+	session, err := client.CreateSession(ctx, &copilot.SessionConfig{
+		ClientName: "bestpal-draft", Model: a.cfg.GetCopilotAgentModel(), Tools: tools, AvailableTools: names,
+		SystemMessage:       &copilot.SystemMessageConfig{Mode: "replace", Content: instructions},
+		OnPermissionRequest: rejectAllPermissions, InfiniteSessions: &copilot.InfiniteSessionConfig{Enabled: new(false)},
+		EnableSessionTelemetry: new(false),
+	})
+	if err != nil {
+		return "", fmt.Errorf("create draft session: %w", err)
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := client.DeleteSession(cleanup, session.SessionID); err != nil {
+			a.cfg.Logger.Error("agent: failed to remove temporary draft session")
+		}
+	}()
+	event, err := session.SendAndWait(ctx, copilot.MessageOptions{Prompt: "Prepare the requested draft now. Follow the submission instructions using the provided tools."})
+	if err != nil {
+		return "", err
+	}
+	if event == nil {
+		return "", nil
+	}
+	if msg, ok := event.Data.(*copilot.AssistantMessageData); ok && msg != nil {
+		return strings.TrimSpace(msg.Content), nil
+	}
+	return "", fmt.Errorf("unexpected draft event %T", event.Data)
 }
 
 // stripMention removes <@id> and <@!id> tokens for botID and trims

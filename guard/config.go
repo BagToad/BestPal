@@ -29,7 +29,7 @@ const (
 	CategoryTrickOrTreat Category = "Trick or Treat"
 	CategoryEvents       Category = "Events"
 	CategoryAdvent       Category = "Advent Calendar"
-	CategorySlidePuzzle  Category = "Slide Puzzle"
+	CategoryVending      Category = "Lilly's Pad"
 	CategorySquads       Category = "Squads"
 	CategoryMisc         Category = "Moderation & Misc"
 )

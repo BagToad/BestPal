@@ -302,10 +302,20 @@ func TestScoreItems_Totals(t *testing.T) {
 	giveApplied(t, db, "g1", "u3", "zebras", math.MaxInt64)
 	giveApplied(t, db, "g1", "u4", "zebras", 5)
 	giveApplied(t, db, "g2", "u1", "horses", 100)
+	_, err := db.GiveScoreItemInCollection("g1", "u5", "event", "horses", 50)
+	require.NoError(t, err)
 
 	totals, err := db.GetScoreItemTotals("g1")
 	require.NoError(t, err)
 	require.Equal(t, []ScoreItem{{"Horses", 7}, {"cookies", 1}, {"zebras", math.MaxInt64}}, totals, "merged case-insensitively, first spelling, saturating, scoped to guild")
+
+	stats, err := db.GetScoreItemCirculation("g1")
+	require.NoError(t, err)
+	require.Equal(t, []ScoreItemStats{
+		{ScoreItem: totals[0], Holders: 2, WithMultiple: 2},
+		{ScoreItem: totals[1], Holders: 1},
+		{ScoreItem: totals[2], Holders: 2, WithMultiple: 2},
+	}, stats)
 
 	totals, err = db.GetScoreItemTotals("empty")
 	require.NoError(t, err)

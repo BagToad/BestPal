@@ -165,6 +165,38 @@ type exportResult struct {
 // Threads from the same response are passed so private threads can be resolved.
 type visibleFunc func(msgs []*discordgo.Message, threads []*discordgo.Channel) []*discordgo.Message
 
+// BotControlPosts finds this bot's own interactive posts in one channel.
+// Discord search results can also include neighboring messages.
+func BotControlPosts(ctx context.Context, s *discordgo.Session, guild, channel string, since time.Time) ([]*discordgo.Message, error) {
+	if guild == "" || channel == "" || s == nil || s.State == nil || s.State.User == nil || s.State.User.ID == "" {
+		return nil, errors.New("bot and channel required for control search")
+	}
+	bot := s.State.User.ID
+	f := pageFetcher{search: discordSearch(s), sleep: sleepCtx}
+	params := searchParams{AuthorID: bot, ChannelID: channel, Has: "embed"}
+	if !since.IsZero() {
+		params.MinID = snowflakeAt(since)
+	}
+	result, err := f.collect(ctx, guild, params, 1, 0,
+		func(messages []*discordgo.Message, _ []*discordgo.Channel) []*discordgo.Message {
+			var posts []*discordgo.Message
+			for _, msg := range messages {
+				if msg.ChannelID == channel && (msg.GuildID == "" || msg.GuildID == guild) && msg.Author != nil &&
+					msg.Author.ID == bot && msg.WebhookID == "" && len(msg.Components) > 0 {
+					posts = append(posts, msg)
+				}
+			}
+			return posts
+		}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if result.Truncated || result.TotalResults > MaxPages*PageSize {
+		return nil, errors.New("incomplete search for bot controls")
+	}
+	return result.Messages, nil
+}
+
 // totalPages converts a result count into reachable pages.
 func totalPages(total int) int {
 	if total <= 0 {

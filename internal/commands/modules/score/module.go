@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gamerpal/internal/commands/types"
 	"gamerpal/internal/config"
 	"gamerpal/internal/database"
+	"gamerpal/internal/utils"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -26,6 +28,7 @@ const (
 
 // store is the persistence the module needs; *database.DB satisfies it.
 type store interface {
+	giftStore
 	GiveScoreItem(guildID, userID, name string, count int64) (database.GiveResult, error)
 	TakeScoreItem(guildID, userID, name string, count int64) (database.TakeResult, int64, error)
 	TakeAllScoreItem(guildID, userID, name string) (database.TakeResult, int64, error)
@@ -64,6 +67,8 @@ func collectionOption() *discordgo.ApplicationCommandOption {
 
 // discordOps wraps the Discord calls the handlers make so tests can capture them.
 type discordOps struct {
+	PostGift     func(*discordgo.Session, string, *discordgo.MessageSend) (*discordgo.Message, error)
+	EditGift     func(*discordgo.Session, *discordgo.MessageEdit) error
 	Respond      func(s *discordgo.Session, i *discordgo.Interaction, resp *discordgo.InteractionResponse) error
 	EditResponse func(s *discordgo.Session, i *discordgo.Interaction, edit *discordgo.WebhookEdit) error
 	SendMessage  func(s *discordgo.Session, channelID string, msg *discordgo.MessageSend) error
@@ -73,6 +78,13 @@ type discordOps struct {
 
 func defaultDiscordOps() discordOps {
 	return discordOps{
+		PostGift: func(s *discordgo.Session, channel string, msg *discordgo.MessageSend) (*discordgo.Message, error) {
+			return s.ChannelMessageSendComplex(channel, msg)
+		},
+		EditGift: func(s *discordgo.Session, edit *discordgo.MessageEdit) error {
+			_, err := s.ChannelMessageEditComplex(edit)
+			return err
+		},
 		Respond: func(s *discordgo.Session, i *discordgo.Interaction, resp *discordgo.InteractionResponse) error {
 			return s.InteractionRespond(i, resp)
 		},
@@ -111,10 +123,7 @@ func defaultDiscordOps() discordOps {
 	}
 }
 
-// Module implements /give and /take (moderators hand out and remove arbitrary
-// things), /score (anyone lists what a user holds) and /leaderboard (anyone
-// ranks who holds the most of a thing). /things pulls random things out of a
-// hat. /managethings lets moderators rename or wipe a thing server-wide.
+// Module manages general things, player gifts, collections and leaderboards.
 type Module struct {
 	config *config.Config
 	store  store
@@ -123,11 +132,12 @@ type Module struct {
 	randN func(n int64) int64
 	// session is used by agent tools, which run outside an interaction.
 	session *discordgo.Session
+	now     func() time.Time
 }
 
 // New creates a new score module
 func New(deps *types.Dependencies) *Module {
-	m := &Module{config: deps.Config, ops: defaultDiscordOps(), randN: rand.Int64N, session: deps.Session}
+	m := &Module{config: deps.Config, ops: defaultDiscordOps(), randN: rand.Int64N, session: deps.Session, now: time.Now}
 	// Assign only a non-nil DB so the nil check in handlers sees a nil interface.
 	if deps.DB != nil {
 		m.store = deps.DB
@@ -135,51 +145,47 @@ func New(deps *types.Dependencies) *Module {
 	return m
 }
 
-func modCommand(name, description, userDesc, thingDesc, countDesc string) *discordgo.ApplicationCommand {
-	var modPerms int64 = discordgo.PermissionBanMembers
+func changeOptions(userDesc, thingDesc, countDesc string) []*discordgo.ApplicationCommandOption {
 	minCount := 1.0
-	return &discordgo.ApplicationCommand{
-		Name:                     name,
-		Description:              description,
-		DefaultMemberPermissions: &modPerms,
-		Contexts:                 &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
-		Options: []*discordgo.ApplicationCommandOption{
-			{
-				Type:        discordgo.ApplicationCommandOptionUser,
-				Name:        "user",
-				Description: userDesc,
-				Required:    true,
-			},
-			{
-				Type:         discordgo.ApplicationCommandOptionString,
-				Name:         "thing",
-				Description:  thingDesc,
-				Required:     true,
-				MaxLength:    maxThingLength,
-				Autocomplete: true,
-			},
-			{
-				// No MaxValue: Discord's own integer limit (2^53) is the cap.
-				Type:        discordgo.ApplicationCommandOptionInteger,
-				Name:        "count",
-				Description: countDesc,
-				Required:    false,
-				MinValue:    &minCount,
-			},
+	return []*discordgo.ApplicationCommandOption{
+		{
+			Type:        discordgo.ApplicationCommandOptionUser,
+			Name:        "user",
+			Description: userDesc,
+			Required:    true,
+		},
+		{
+			Type:         discordgo.ApplicationCommandOptionString,
+			Name:         "thing",
+			Description:  thingDesc,
+			Required:     true,
+			MaxLength:    maxThingLength,
+			Autocomplete: true,
+		},
+		{
+			// No MaxValue: Discord's own integer limit (2^53) is the cap.
+			Type:        discordgo.ApplicationCommandOptionInteger,
+			Name:        "count",
+			Description: countDesc,
+			Required:    false,
+			MinValue:    &minCount,
 		},
 	}
 }
 
 // Register adds the /give, /take, /managethings, /things, /score and /leaderboard commands to the command map
 func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependencies) {
-	cmds["give"] = &types.Command{
-		ApplicationCommand: modCommand("give", "Give a user something",
-			"Who receives it", "What they receive (e.g. horses)", "How many (defaults to 1)"),
-		HandlerFunc: m.handleGive,
-	}
+	var modPerms int64 = discordgo.PermissionBanMembers
+	guild := &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild}
+	cmds["give"] = &types.Command{ApplicationCommand: &discordgo.ApplicationCommand{
+		Name: "give", Description: "Offer someone a thing you own", Contexts: guild,
+		Options: changeOptions("Who receives it", "A general thing you have", "How many (defaults to 1)"),
+	}, HandlerFunc: m.handleGive}
 	cmds["take"] = &types.Command{
-		ApplicationCommand: modCommand("take", "Take something from a user",
-			"Who loses it", "What they lose (e.g. horses)", "How many (defaults to 1)"),
+		ApplicationCommand: &discordgo.ApplicationCommand{
+			Name: "take", Description: "Take something from a user", Contexts: guild, DefaultMemberPermissions: &modPerms,
+			Options: changeOptions("Who loses it", "What they lose (e.g. horses)", "How many (defaults to 1)"),
+		},
 		HandlerFunc: m.handleTake,
 	}
 	cmds["take"].ApplicationCommand.Options = append(cmds["take"].ApplicationCommand.Options, &discordgo.ApplicationCommandOption{
@@ -237,7 +243,6 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 		HandlerFunc: m.handleHat,
 	}
 
-	var modPerms int64 = discordgo.PermissionBanMembers
 	thingOption := func(desc string) *discordgo.ApplicationCommandOption {
 		return &discordgo.ApplicationCommandOption{
 			Type:         discordgo.ApplicationCommandOptionString,
@@ -251,10 +256,15 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 	cmds["managethings"] = &types.Command{
 		ApplicationCommand: &discordgo.ApplicationCommand{
 			Name:                     "managethings",
-			Description:              "Clean up a thing for everyone",
+			Description:              "Grant or manage general things",
 			DefaultMemberPermissions: &modPerms,
 			Contexts:                 &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
 			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type: discordgo.ApplicationCommandOptionSubCommand,
+					Name: "grant", Description: "Grant a user something without spending your own things",
+					Options: changeOptions("Who receives it", "What they receive (e.g. horses)", "How many (defaults to 1)"),
+				},
 				{
 					Type:        discordgo.ApplicationCommandOptionSubCommand,
 					Name:        "rename",
@@ -282,13 +292,8 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 	}
 }
 
-// Service returns nil as this module has no services requiring initialization
-func (m *Module) Service() types.ModuleService {
-	return nil
-}
-
-func (m *Module) handleGive(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	m.handleChange(s, i, "give", func(userID, thing string, count int64, _ bool) (string, string, error) {
+func (m *Module) handleGrant(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	m.handleChange(s, i, "grant", func(userID, thing string, count int64, _ bool) (string, string, error) {
 		result, err := m.store.GiveScoreItem(i.GuildID, userID, thing, count)
 		if err != nil || result == database.GiveOverflow {
 			return "", "❌ That would be too many. Nothing was given.", err
@@ -324,14 +329,18 @@ func (m *Module) handleTake(s *discordgo.Session, i *discordgo.InteractionCreate
 // private note for the moderator when nothing changed.
 type changeFunc func(userID, thing string, count int64, all bool) (announcement, note string, err error)
 
-// handleChange runs the flow shared by /give and /take: validate, make sure
+// handleChange runs the flow shared by moderator grants and /take: validate, make sure
 // the announcement can be posted, apply the change, then announce it as a
 // plain channel message so nothing shows which moderator ran the command.
 func (m *Module) handleChange(s *discordgo.Session, i *discordgo.InteractionCreate, verb string, apply changeFunc) {
 	var userID, thing string
 	var count int64 = 1
 	var countSet, all bool
-	for _, opt := range i.ApplicationCommandData().Options {
+	options := i.ApplicationCommandData().Options
+	if len(options) == 1 && options[0].Type == discordgo.ApplicationCommandOptionSubCommand {
+		options = options[0].Options
+	}
+	for _, opt := range options {
 		switch opt.Name {
 		case "user":
 			userID = opt.UserValue(nil).ID
@@ -401,16 +410,18 @@ func (m *Module) handleChange(s *discordgo.Session, i *discordgo.InteractionCrea
 	m.editResponse(s, i, "✅ Done.")
 }
 
-// HandleAutocomplete suggests things for the /give, /take, /managethings and
-// /leaderboard thing option. /take (and /give once a user is picked) suggests what that
-// user has; otherwise anything held in the server is suggested. Only things someone
-// currently holds are suggested.
+// Gifts suggest the sender's own things. Grants can use any name and
+// prioritize the recipient's current holdings.
 func (m *Module) HandleAutocomplete(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	data := i.ApplicationCommandData()
 	var query, userID, collectionQuery string
 	focusedThing, focusedCollection := false, false
 	opts := data.Options
+	command := data.Name
 	if len(opts) == 1 && opts[0].Type == discordgo.ApplicationCommandOptionSubCommand {
+		if data.Name == "managethings" && opts[0].Name == "grant" {
+			command = "grant"
+		}
 		opts = opts[0].Options
 	}
 	for _, opt := range opts {
@@ -428,6 +439,13 @@ func (m *Module) HandleAutocomplete(s *discordgo.Session, i *discordgo.Interacti
 	}
 
 	choices := []*discordgo.ApplicationCommandOptionChoice{}
+	if data.Name == "give" {
+		if i.Member == nil || i.Member.User == nil || i.Member.User.ID == "" {
+			focusedThing = false
+		} else {
+			userID = i.Member.User.ID
+		}
+	}
 	if focusedCollection && m.store != nil {
 		names, err := m.suggestCollections(i.GuildID, collectionQuery)
 		if err != nil {
@@ -443,7 +461,7 @@ func (m *Module) HandleAutocomplete(s *discordgo.Session, i *discordgo.Interacti
 			// An unknown collection simply suggests nothing.
 			collection = database.NormalizeScoreItemName(collectionQuery)
 		}
-		names, err := m.suggest(i.GuildID, data.Name, userID, collection, query)
+		names, err := m.suggest(i.GuildID, command, userID, collection, query)
 		if err != nil {
 			m.config.Logger.Errorf("%s: autocomplete failed: %v", data.Name, err)
 		}
@@ -512,8 +530,8 @@ func (m *Module) suggest(guildID, command, userID, collection, query string) ([]
 	if collection != "" {
 		return m.store.SuggestScoreItemNamesInCollection(guildID, userID, collection, query)
 	}
-	if userID == "" || command == "give" {
-		// A give can stack onto anything that exists in the server, but the
+	if userID == "" || command == "grant" {
+		// A grant can stack onto anything that exists in the server, but the
 		// recipient's own things are listed first.
 		var own []string
 		if userID != "" {
@@ -743,15 +761,21 @@ func writeLeaderboardLine(b *strings.Builder, rank int, e database.ScoreLeaderbo
 	fmt.Fprintf(b, "\n%d\\. <@%s> — %d", rank, e.UserID, e.Count)
 }
 
-// handleThings runs /managethings rename and /managethings wipe. These are cleanup tools,
-// so the result goes only to the moderator and nothing is announced.
 func (m *Module) handleThings(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if !utils.HasBanPermissions(i) {
+		m.respondEphemeral(s, i, "You need Ban Members to manage things.")
+		return
+	}
 	options := i.ApplicationCommandData().Options
 	if len(options) != 1 {
-		m.respondEphemeral(s, i, "❌ Please pick rename or wipe.")
+		m.respondEphemeral(s, i, "Please pick grant, rename or wipe.")
 		return
 	}
 	sub := options[0]
+	if sub.Name == "grant" {
+		m.handleGrant(s, i)
+		return
+	}
 	var thing, to string
 	for _, opt := range sub.Options {
 		switch opt.Name {
@@ -791,7 +815,7 @@ func (m *Module) handleThings(s *discordgo.Session, i *discordgo.InteractionCrea
 			m.config.Logger.Errorf("things: failed to wipe %q: %v", thing, err)
 			m.respondEphemeral(s, i, "❌ Failed to wipe. Nothing changed.")
 		case people == 0:
-			m.respondEphemeral(s, i, fmt.Sprintf("ℹ️ Nobody has any %s. Nothing changed.", thing))
+			m.respondEphemeral(s, i, fmt.Sprintf("ℹ️ Nobody has any %s.", thing))
 		default:
 			m.respondEphemeral(s, i, fmt.Sprintf("✅ Wiped %s from %s.", thing, peopleCount(people)))
 		}

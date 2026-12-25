@@ -198,10 +198,10 @@ func TestRenderStockAndClosure(t *testing.T) {
 func TestShelfNameFitsWithoutClippingOrPaintingOverTheSign(t *testing.T) {
 	st := starter(database.VendingMachine{})
 	items := fill(st)
-	compare := func(closed bool) image.Rectangle {
+	compare := func(prefix string, closed bool) image.Rectangle {
 		t.Helper()
 		draw := func(last string) image.Image {
-			items[2].Name = strings.Repeat("W", 99) + last
+			items[2].Name = prefix + last
 			data, err := render(items, closed)
 			require.NoError(t, err)
 			img, err := png.Decode(bytes.NewReader(data))
@@ -220,12 +220,43 @@ func TestShelfNameFitsWithoutClippingOrPaintingOverTheSign(t *testing.T) {
 		return changed
 	}
 	items[2].Left = 0
-	changed := compare(false)
-	require.False(t, changed.Empty(), "a sold-out shelf still shows the last character")
-	require.True(t, changed.In(image.Rect(303, 267, 525, 288)), "only A3's label can change: %v", changed)
-	require.True(t, compare(true).Empty(), "the taped sign covers A3")
+	for _, prefix := range []string{strings.Repeat("W", 99), strings.Repeat("🐸", 99)} {
+		changed := compare(prefix, false)
+		require.False(t, changed.Empty(), "a sold-out shelf still shows the last character")
+		require.True(t, changed.In(image.Rect(303, 267, 525, 288)), "only A3's label can change: %v", changed)
+	}
+	require.True(t, compare("🐸", true).Empty(), "the taped sign covers A3")
 	items[2].Skipped = true
-	require.True(t, compare(false).Empty(), "an omitted shelf must not show its regular")
+	require.True(t, compare("🐸", false).Empty(), "an omitted shelf must not show its regular")
+}
+
+func TestShelfLabelsRenderEmojiAsInlineGlyphs(t *testing.T) {
+	symbol := func(name string, offset int) string {
+		t.Helper()
+		panel := image.NewRGBA(image.Rect(303, 141, 525, 162))
+		items := database.VendingShelf{{Name: name}}
+		require.NoError(t, drawShelfNames(panel, items, false, false))
+		rail := panel.RGBAAt(303, 141)
+		var pixels []byte
+		for y := 141; y < 162; y++ {
+			for x := 309 + offset; x < 525; x++ {
+				if panel.RGBAAt(x, y) != rail {
+					require.Less(t, x, 309+offset+16, "expected a single glyph, not a spelled-out name")
+					pixels = append(pixels, byte(x-309-offset), byte(y-141))
+				}
+			}
+		}
+		require.NotEmpty(t, pixels)
+		return string(pixels)
+	}
+	seen := map[string]bool{symbol("\uFFFD", 0): true}
+	for _, emoji := range []string{"💩", "🐄", "🫃", "🐸", "🤔"} {
+		glyph := symbol(emoji, 0)
+		require.False(t, seen[glyph], "missing or duplicate bitmap for %s", emoji)
+		seen[glyph] = true
+	}
+	require.Equal(t, symbol("💩", 0), symbol("sticky 💩", 7*8))
+	require.Equal(t, symbol("❤", 0), symbol("❤️", 0))
 }
 
 func TestScheduleMaintainsLocalTimeAcrossDST(t *testing.T) {

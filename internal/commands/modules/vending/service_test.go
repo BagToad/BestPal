@@ -82,6 +82,40 @@ func TestRestorePanelsUpdatesOnlyThePublicTitleOnce(t *testing.T) {
 	require.Equal(t, before, after, "only queue a refresh for the outdated review")
 }
 
+func TestRestorePanelsUpgradesShelfFontInPlaceOnce(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Panel.Dirty = false
+		st.Items[0].Name = "🐄"
+		return nil
+	}))
+	before, err := m.db.Vending("1")
+	require.NoError(t, err)
+	s, err := discordgo.New("")
+	require.NoError(t, err)
+	m.session = s
+	filename, edits := "lillys-pad.png", 0
+	s.Client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		require.True(t, strings.HasSuffix(r.URL.Path, "/channels/2/messages/4"))
+		if r.Method == http.MethodPatch {
+			require.NoError(t, r.ParseMultipartForm(4<<20))
+			defer r.MultipartForm.RemoveAll()
+			filename = r.MultipartForm.File["files[0]"][0].Filename
+			require.Contains(t, r.FormValue("payload_json"), "attachment://"+filename)
+			edits++
+		} else {
+			require.Equal(t, http.MethodGet, r.Method)
+		}
+		return jsonResponse(fmt.Sprintf(`{"id":"4","attachments":[{"filename":%q}]}`, filename)), nil
+	})
+	require.NoError(t, m.restorePanels())
+	require.NoError(t, m.restorePanels())
+	require.Equal(t, 1, edits)
+	after, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Equal(t, before, after, "refreshing the image must not change the shop or its controls")
+}
+
 func submitCurrentOrder(tools []copilot.Tool) (string, error) {
 	result, err := tools[0].Handler(copilot.ToolInvocation{Arguments: map[string]any{}})
 	if err != nil {

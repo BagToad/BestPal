@@ -93,9 +93,10 @@ environment (see `config.example.yaml`).
    channels for ideas. See [PRIVACY.md](PRIVACY.md).
 
 Each rectangle is one unit. Pixel labels beside the shelf codes shrink
-or wrap to fit. Emoji use their text names on the image. Pick a thing
-to see the price and confirm privately. It goes straight into `/score`,
-not a separate collection.
+or wrap to fit. Letters and emoji use the same monochrome font. Some
+joined emoji appear as separate symbols. Pick a thing to see the price
+and confirm privately. It goes straight into `/score`, not a separate
+collection.
 
 **My coins** shows your total balance privately, including bonus coins.
 New machines add one coin a week and let players save up to three regular
@@ -270,6 +271,10 @@ However, given the complexity of deploying the changes requiring a bot token, IG
 
 Copyright (c) 2025 Kynan Ware all rights reserved.
 
+Lilly's Pad uses [GNU Unifont](https://unifoundry.com/unifont/) under the
+[SIL Open Font License](internal/commands/modules/vending/assets/Unifont-OFL.txt)
+and the [SteelSeries Unifont reader](internal/commands/modules/vending/assets/Unifont-reader-LICENSE.txt)
+under the BSD 3-Clause license.
 
 ## Support
 

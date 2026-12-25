@@ -25,7 +25,7 @@ import (
 const (
 	prefix     = "vend:"
 	panelTitle = "🐸"
-	panelImage = "lillys-pad.png"
+	panelImage = "lillys-pad-unifont.png"
 	green      = 0x82e1ac
 )
 

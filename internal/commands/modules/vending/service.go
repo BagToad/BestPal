@@ -51,8 +51,8 @@ func (m *Module) restorePanels() error {
 			continue
 		}
 		msg, err := m.session.ChannelMessage(post.Channel, post.ID)
-		if err == nil && post.ID == st.Panel.ID && len(msg.Attachments) == 1 && msg.Attachments[0].Filename == "machine.png" {
-			// The previous artwork had no shelf names. Replace it in place once.
+		if err == nil && post.ID == st.Panel.ID && len(msg.Attachments) == 1 && msg.Attachments[0].Filename != panelImage {
+			// The filename identifies the artwork version. Refresh older panels in place.
 			panel, renderErr := panelMessage(st, m.now())
 			if renderErr != nil {
 				return renderErr

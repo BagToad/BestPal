@@ -86,7 +86,9 @@ func render(items database.VendingShelf, closed bool) ([]byte, error) {
 		draw.Draw(img, image.Rect(86, 33, 176, 159), a.shelves, image.Pt(810, 0), draw.Src)
 	}
 	panel := enlarge(img, 3)
-	drawShelfNames(panel, items, closed, total == 0)
+	if err := drawShelfNames(panel, items, closed, total == 0); err != nil {
+		return nil, fmt.Errorf("draw shelf names: %w", err)
+	}
 	return encodePNG(panel)
 }
 

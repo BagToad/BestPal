@@ -38,6 +38,7 @@ FROM gcr.io/distroless/cc-debian12:nonroot
 WORKDIR /home/nonroot
 
 COPY --from=gobuild --chown=65532:65532 /build/bin/gamerpal-linux-amd64 /home/nonroot/gamerpal
+COPY internal/commands/modules/vending/assets/Unifont-*.txt /usr/share/doc/bestpal/
 COPY --from=gobuild --chown=65532:65532 /staging/data /data
 COPY --from=copilot --chown=65532:65532 /copilot /opt/copilot/copilot
 

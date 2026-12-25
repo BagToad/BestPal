@@ -815,7 +815,7 @@ func (m *Module) handleThings(s *discordgo.Session, i *discordgo.InteractionCrea
 			m.config.Logger.Errorf("things: failed to wipe %q: %v", thing, err)
 			m.respondEphemeral(s, i, "❌ Failed to wipe. Nothing changed.")
 		case people == 0:
-			m.respondEphemeral(s, i, fmt.Sprintf("ℹ️ Nobody has any %s. Nothing changed.", thing))
+			m.respondEphemeral(s, i, fmt.Sprintf("ℹ️ Nobody has any %s.", thing))
 		default:
 			m.respondEphemeral(s, i, fmt.Sprintf("✅ Wiped %s from %s.", thing, peopleCount(people)))
 		}

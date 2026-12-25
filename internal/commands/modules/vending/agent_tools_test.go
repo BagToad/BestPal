@@ -147,3 +147,31 @@ func TestFullSuggestionQueueDoesNotDropEarlierRequests(t *testing.T) {
 	require.Len(t, st.Suggestions, maxSuggestions)
 	require.NotContains(t, st.Suggestions, "hats")
 }
+
+func TestWipeRemovesUnsoldStockAndStarterRefills(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Suggestions = []string{"DUCKS", "umbrella"}
+		p := starter(*st)
+		st.Proposal = &p
+		st.ChangeReview("ready")
+		return nil
+	}))
+	before, err := m.db.Vending("1")
+	require.NoError(t, err)
+	quote, err := dispatch(m, component("7", "pick:"+before.SaleKey, false, "B3"))
+	require.NoError(t, err)
+	people, err := m.db.WipeScoreItem("1", "Ducks")
+	require.NoError(t, err)
+	require.Zero(t, people)
+	_, err = dispatch(m, component("7", firstButton(quote), false))
+	require.ErrorIs(t, err, database.ErrVendingStale)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Empty(t, st.Items[5].Name)
+	require.Nil(t, st.Proposal)
+	require.Equal(t, []string{"umbrella"}, st.Suggestions)
+	require.NotContains(t, stockReport(st, nil).Names, "ducks")
+	require.Empty(t, starter(st).Items[5].Name)
+	require.Equal(t, "noted", requestItem(t, m, agentctx.Caller{UserID: "7", GuildID: "1", Message: "Stock ducks"}, "ducks"))
+}

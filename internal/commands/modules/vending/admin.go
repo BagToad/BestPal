@@ -152,8 +152,13 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		}), nil
 	case "repost":
 		return m.confirm(i, "admin", "Repost panel", message("Replace the panel without changing stock, prices, balances or maintenance?"), func() (*data, error) {
-			if err := m.publish(true); err != nil {
-				return nil, err
+			panelErr, otherErr := m.publishMessages(true)
+			if panelErr != nil {
+				return nil, errors.Join(panelErr, otherErr)
+			}
+			if otherErr != nil {
+				m.cfg.Logger.Errorf("vending: repost follow-up: %v", otherErr)
+				return message("Panel reposted. I'll retry updating the other messages."), nil
 			}
 			return message("Panel reposted."), nil
 		}), nil
@@ -242,7 +247,7 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 
 func (m *Module) deliver(guild, key, user string, force bool) (*data, error) {
 	var maintenance bool
-	err := m.changeDraft(guild, key, func(cur *database.VendingMachine) error {
+	err := m.updateDraft(guild, key, func(cur *database.VendingMachine) error {
 		maintenance = cur.Maintenance
 		return approve(cur, user, m.now(), force)
 	})
@@ -251,6 +256,13 @@ func (m *Module) deliver(guild, key, user string, force bool) (*data, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	panelErr, otherErr := m.publishMessages(false)
+	if err := errors.Join(panelErr, otherErr); err != nil {
+		m.cfg.Logger.Errorf("vending: publish approved restock: %v", err)
+	}
+	if panelErr != nil {
+		return message("Restock approved. I couldn't update the panel. I'll retry."), nil
 	}
 	if maintenance {
 		return message("Restocked. Still out of order until maintenance ends."), nil
@@ -297,16 +309,20 @@ func (m *Module) change(guild, key string, fn func(*database.VendingMachine) err
 }
 
 func (m *Module) changeDraft(guild, key string, fn func(*database.VendingMachine) error) error {
-	err := m.db.UpdateVending(guild, func(cur *database.VendingMachine) error {
+	err := m.updateDraft(guild, key, fn)
+	if err == nil {
+		m.refresh()
+	}
+	return err
+}
+
+func (m *Module) updateDraft(guild, key string, fn func(*database.VendingMachine) error) error {
+	return m.db.UpdateVending(guild, func(cur *database.VendingMachine) error {
 		if !cur.Configured() || cur.ReviewKey != key || cur.BuildingSince != 0 || m.now().Unix() >= cur.Next {
 			return database.ErrVendingStale
 		}
 		return fn(cur)
 	})
-	if err == nil {
-		m.refresh()
-	}
-	return err
 }
 
 func (m *Module) currentPreview(guild string) (*data, error) {

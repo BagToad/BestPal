@@ -183,9 +183,11 @@ func newWithEngine(cfg *config.Config, session *discordgo.Session, engine guard.
 		events.OnGuildMemberAdd(s, r, cfg)
 	})
 
-	// score module - purges what members hold when they leave.
+	// score module - purge departed members and release deleted offers.
 	if mod, ok := handler.GetModule("score").(*score.Module); ok {
 		session.AddHandler(mod.OnGuildMemberRemove)
+		session.AddHandler(mod.OnMessageDelete)
+		session.AddHandler(mod.OnMessageDeleteBulk)
 	}
 	if mod, ok := handler.GetModule("vending").(*vending.Module); ok {
 		session.AddHandler(mod.OnMessageDelete)

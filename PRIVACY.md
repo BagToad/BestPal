@@ -63,13 +63,15 @@ Discord data is used only to operate GamerPals community features, including:
 - Images checked by ScamGuard are processed in memory and discarded. BestPal
   stores only perceptual hashes of moderator-designated scam images.
 - Application log files, when enabled, are deleted after three days.
-- Gift offers expire after ten minutes. Completed or expired offers are
+- Gift offers expire after ten minutes or are removed when the bot sees
+  the open offer's message deleted. Completed or expired offers are
   removed after the Discord message is updated. Vending stores wallet
   balances, approved stock, up to eight scheduled weeks of per-thing
   prices, stock and sales totals, and the pending proposal. It keeps reasons,
   per-channel message counts and whether an addition came from chat, not
   the sampled chats. Direct requests store the item name, not the requester
-  or the original message, until a proposal that considered it is approved.
+  or the original message, until a proposal that considered it is approved
+  or the thing is wiped or renamed.
   Obsolete vending controls are removed using the bot's own messages in
   the configured panel and review channels. Failed cleanups keep channel
   and message IDs for retry. Modifier prompts stay until edited or deleted.

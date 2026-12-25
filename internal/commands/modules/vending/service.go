@@ -187,23 +187,34 @@ func (m *Module) refresh() {
 }
 
 func (m *Module) publish(repost bool) error {
+	return errors.Join(m.publishMessages(repost))
+}
+
+// A panel can be live even if an admin receipt or an older post still needs
+// updating. Callers reporting the result of an action need both outcomes.
+func (m *Module) publishMessages(repost bool) (panelErr, otherErr error) {
 	m.publishMu.Lock()
 	defer m.publishMu.Unlock()
+	if m.session == nil {
+		return errors.New("vending: Discord session unavailable"), nil
+	}
 	guild := m.cfg.GetGamerPalsServerID()
 	st, err := m.db.Vending(guild)
 	if err != nil || !st.Configured() {
-		return err
+		return err, nil
 	}
-	err = m.publishPanel(st, repost)
-	if st.Review.Dirty {
+	panelErr = m.publishPanel(st, repost)
+	if st.Review.Dirty || (st.Review.PendingPanel && panelErr == nil) {
+		// Remove the buttons on approval, but only confirm delivery once the
+		// public edit succeeds. A later tick can finish the same receipt.
+		st.Review.PendingPanel = st.ReviewStatus == "approved" && panelErr != nil
 		// Never redirect a failed private review to the public panel.
-		e := m.checkChannel(guild, st.Settings.Admin, "review")
-		if e == nil {
-			e = m.post(st, reviewMessage(st), true, false)
+		otherErr = m.checkChannel(guild, st.Settings.Admin, "review")
+		if otherErr == nil {
+			otherErr = m.post(st, reviewMessage(st), true, false)
 		}
-		err = errors.Join(err, e)
 	}
-	return errors.Join(err, m.retirePosts(guild))
+	return panelErr, errors.Join(otherErr, m.retirePosts(guild))
 }
 
 // The minute tick also updates the season on a quiet machine. A failed
@@ -283,7 +294,7 @@ func (m *Module) post(st database.VendingMachine, msg *discordgo.MessageSend, re
 				cur.RetireMessage(old, "repost")
 			}
 		}
-		*target = database.VendingMessage{Channel: channel, ID: id, Dirty: dirty}
+		*target = database.VendingMessage{Channel: channel, ID: id, Dirty: dirty, PendingPanel: old.PendingPanel}
 		return nil
 	})
 	if err != nil {
@@ -416,7 +427,17 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 	case "invalidated":
 		embed.Description = "Proposal closed. Things or settings changed."
 	case "approved":
-		embed.Description = fmt.Sprintf("<@%s> approved the restock. **%d units** delivered to <#%s>.", st.ReviewedBy, quantity(st.Items), st.Settings.Channel)
+		if st.Review.PendingPanel {
+			embed.Description = fmt.Sprintf("<@%s> approved the restock. The panel update is pending.", st.ReviewedBy)
+			break
+		}
+		units := 0
+		for _, item := range st.Items {
+			if !item.Skipped {
+				units += item.Stock
+			}
+		}
+		embed.Description = fmt.Sprintf("<@%s> approved the restock. **%d units** delivered to <#%s>.", st.ReviewedBy, units, st.Settings.Channel)
 		if st.Modifier != nil {
 			embed.Description += "\n**Modifier:** " + clean(st.Modifier.Name)
 		}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"gamerpal/internal/database"
 	"github.com/bwmarrin/discordgo"
@@ -160,6 +161,47 @@ func TestSupersededReviewCleanupRetriesAfterFailure(t *testing.T) {
 	require.Equal(t, 2, attempts)
 }
 
+func TestRepostReportsSuccessWhenOldPanelNeedsCleanup(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Review.Dirty = false
+		return nil
+	}))
+	s, err := discordgo.New("")
+	require.NoError(t, err)
+	m.session = s
+	posts, deletes := 0, 0
+	s.Client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		switch r.Method {
+		case http.MethodPost:
+			posts++
+			return jsonResponse(`{"id":"8","channel_id":"2"}`), nil
+		case http.MethodDelete:
+			require.True(t, strings.HasSuffix(r.URL.Path, "/channels/2/messages/4"))
+			deletes++
+			if deletes == 1 {
+				return nil, errors.New("offline")
+			}
+			return jsonResponse("{}"), nil
+		default:
+			return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	confirm, err := dispatch(m, component("9", "repost", true))
+	require.NoError(t, err)
+	result, err := dispatch(m, component("9", firstButton(confirm), true))
+	require.NoError(t, err)
+	require.Contains(t, result.Content, "Panel reposted")
+	require.Contains(t, result.Content, "retry")
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.Equal(t, "8", st.Panel.ID)
+	require.Contains(t, st.Retired, "4")
+	require.NoError(t, m.tick())
+	require.Equal(t, 1, posts)
+	require.Equal(t, 2, deletes)
+}
+
 func TestControlAuditOnlyRetiresOldVendingPosts(t *testing.T) {
 	m := testMachine(t)
 	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
@@ -185,6 +227,14 @@ func TestControlAuditOnlyRetiresOldVendingPosts(t *testing.T) {
 		post := func(id, author, action string) string {
 			return fmt.Sprintf(`{"id":%q,"channel_id":%q,"author":{"id":%q},"components":[{"type":1,"components":[{"type":2,"custom_id":%q}]}]}`, id, ch, author, action)
 		}
+		if searches > 2 {
+			require.NotEmpty(t, q.Get("min_id"), "later audits need not search the entire channel")
+			if ch == "3" {
+				return jsonResponse(`{"total_results":1,"messages":[[` + post("lost", "77", "vend:reject:lost") + `]]}`), nil
+			}
+			return jsonResponse(`{"total_results":0}`), nil
+		}
+		require.Empty(t, q.Get("min_id"))
 		if ch == "2" {
 			return jsonResponse(`{"total_results":2,"messages":[[
 				{"id":"4","channel_id":"2","author":{"id":"77"},"components":[{"type":1,"components":[{"type":3,"custom_id":"vend:pick:current"}]}]},
@@ -197,7 +247,8 @@ func TestControlAuditOnlyRetiresOldVendingPosts(t *testing.T) {
 		}, ",") + `]]}`), nil
 	})
 	require.NoError(t, m.auditControls())
-	require.NoError(t, m.auditControls())
-	require.Equal(t, 2, searches)
-	require.ElementsMatch(t, []string{"old-2", "old-3"}, edits)
+	m.now = func() time.Time { return friday.Add(time.Hour) }
+	require.NoError(t, m.ScheduledFuncs()["@hourly"]())
+	require.Equal(t, 4, searches)
+	require.ElementsMatch(t, []string{"old-2", "old-3", "lost"}, edits)
 }

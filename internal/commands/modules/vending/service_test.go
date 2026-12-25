@@ -235,6 +235,68 @@ func TestRestockFailureOffersManualDraftInPlace(t *testing.T) {
 	require.Equal(t, manual.Components, resumed.Components)
 }
 
+func TestManualOrderCanRepairMultiplePricesBeforeApproval(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Items[0].Price, st.Items[1].Price = 2, 3
+		st.Settings.Bonuses, st.Settings.RegularCap = false, 1
+		st.Waiting = true
+		return nil
+	}))
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	_, err = dispatch(m, component("9", "manual:"+st.ReviewKey, true))
+	require.NoError(t, err)
+	for j := range 2 {
+		st, err = m.db.Vending("1")
+		require.NoError(t, err)
+		item := st.Proposal.Items[j]
+		out, err := m.submitShelf(component("9", "", true), st, "save-draft", st.ReviewKey+":"+codes[j], answers{
+			"name": {item.Name}, "price": {"1"}, "stock": {"4"}, "colour": {item.Color},
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, out.Embeds, out.Content)
+		st, err = m.db.Vending("1")
+		require.NoError(t, err)
+		out, err = dispatch(m, component("9", "approve:"+st.ReviewKey, true))
+		require.NoError(t, err)
+		if j == 0 {
+			require.Contains(t, out.Content, "Can't approve")
+		}
+	}
+	st, err = m.db.Vending("1")
+	require.NoError(t, err)
+	require.False(t, st.Waiting)
+	require.Equal(t, 1, st.Items[0].Price)
+	require.Equal(t, 1, st.Items[1].Price)
+}
+
+func TestAdminReplacementClearsPinButPriceEditsKeepIt(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Items[0].Pinned, st.Items[1].Pinned = true, true
+		p := starter(*st)
+		st.Proposal = &p
+		st.ChangeReview("ready")
+		return nil
+	}))
+	for j, name := range []string{"Warm cinnamon roll", "pretzel"} {
+		st, err := m.db.Vending("1")
+		require.NoError(t, err)
+		_, err = m.submitShelf(component("9", "", true), st, "save-draft", st.ReviewKey+":"+codes[j], answers{
+			"name": {name}, "price": {"2"}, "stock": {"4"}, "colour": {st.Items[j].Color},
+		})
+		require.NoError(t, err)
+	}
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.NoError(t, approve(&st, "9", m.now(), true))
+	require.True(t, st.Items[0].Pinned)
+	require.Equal(t, "pretzel", st.Items[1].Name)
+	require.False(t, st.Items[1].Pinned)
+	require.True(t, stockReport(st, nil).Shelves[1].Replace)
+}
+
 func TestOpeningAtRolloverReplacesTheEarlyPreviewOnce(t *testing.T) {
 	m := testMachine(t)
 	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
@@ -384,6 +446,82 @@ func TestFridayRestockNeedsAdminApproval(t *testing.T) {
 	require.True(t, postedOpen)
 	require.Equal(t, 2, modelCalls)
 	require.Equal(t, 2, reviewPosts)
+}
+
+func mockDelivery(t *testing.T, m *Module, messages transport) {
+	t.Helper()
+	s, err := discordgo.New("")
+	require.NoError(t, err)
+	s.Client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/roles"):
+			return jsonResponse(`[{"id":"1","permissions":"0"}]`), nil
+		case strings.HasSuffix(r.URL.Path, "/channels/3"):
+			return jsonResponse(`{"id":"3","guild_id":"1","type":0}`), nil
+		default:
+			return messages(r)
+		}
+	})
+	m.session = s
+}
+
+func TestApprovedRestockReportsPanelFailureUntilRetry(t *testing.T) {
+	m := testMachine(t)
+	require.NoError(t, m.db.UpdateVending("1", func(st *database.VendingMachine) error {
+		st.Waiting = true
+		p := starter(*st)
+		st.Proposal = &p
+		st.ChangeReview("ready")
+		st.Review = database.VendingMessage{Channel: "3", ID: "5"}
+		return nil
+	}))
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	m.panelFile = closedPanelImage
+	attempts := 0
+	var receipts []string
+	mockDelivery(t, m, func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/channels/2/messages/4"):
+			attempts++
+			if attempts == 1 {
+				res := jsonResponse(`{"message":"Missing Permissions","code":50013}`)
+				res.StatusCode = http.StatusForbidden
+				return res, nil
+			}
+			return jsonResponse(`{"id":"4","channel_id":"2"}`), nil
+		case strings.HasSuffix(r.URL.Path, "/channels/3/messages/5"):
+			var edit discordgo.MessageEdit
+			if err := json.NewDecoder(r.Body).Decode(&edit); err != nil {
+				return nil, err
+			}
+			require.Empty(t, *edit.Components)
+			receipts = append(receipts, (*edit.Embeds)[0].Description)
+			return jsonResponse(`{"id":"5","channel_id":"3"}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	reply, err := dispatch(m, component("9", "approve:"+st.ReviewKey, true))
+	require.NoError(t, err)
+	require.NotContains(t, reply.Content, "Sales are open")
+	require.Contains(t, reply.Content, "retry")
+	require.Len(t, receipts, 1)
+	require.NotContains(t, receipts[0], "delivered")
+	pending, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.True(t, pending.Panel.Dirty)
+	require.Nil(t, pending.Proposal)
+	require.NoError(t, m.tick())
+	require.NoError(t, m.tick())
+	require.Equal(t, 2, attempts)
+	require.Len(t, receipts, 2)
+	require.Contains(t, receipts[1], "24 units** delivered")
+	published, err := m.db.Vending("1")
+	require.NoError(t, err)
+	require.False(t, published.Panel.Dirty)
+	require.Equal(t, pending.Items, published.Items)
+	require.Equal(t, pending.SaleKey, published.SaleKey)
 }
 
 func TestEachDraftReadsIdeasOnceAndReportsOnlyFilteredCounts(t *testing.T) {
@@ -560,6 +698,10 @@ func TestRestockReviewGroupsChangesAndKeepsTheirSources(t *testing.T) {
 	after, err := m.db.Vending("1")
 	require.NoError(t, err)
 	require.Nil(t, after.Proposal.Additions[0])
+	require.NoError(t, approve(&after, "9", m.now(), true))
+	next := starter(after)
+	require.Equal(t, "rain boots", next.Items[0].Name, "an ordinary edit must not revert under a different shelf's modifier")
+	require.Equal(t, "glass of choccy milk", next.Items[3].Name, "the actual weekly variant must revert")
 }
 
 func TestReviewWithLongEscapedNamesFitsDiscord(t *testing.T) {
@@ -635,6 +777,16 @@ func TestForceRestockDeliversTheEditedPreviewWithoutAWeeklyPayout(t *testing.T) 
 	require.Contains(t, confirm.Content, "Factory Seconds")
 	require.Equal(t, edited, get(), "asking for confirmation must not change the machine")
 	commit := firstButton(confirm)
+	mockDelivery(t, m, func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/channels/2/messages/4"):
+			return jsonResponse(`{"id":"4","channel_id":"2"}`), nil
+		case strings.HasSuffix(r.URL.Path, "/channels/3/messages"):
+			return jsonResponse(`{"id":"5","channel_id":"3"}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
 	require.Contains(t, click(commit).Content, "Sales are open")
 
 	after := get()

@@ -62,3 +62,33 @@ func TestGiveRoutesPlayerTransfersSeparatelyFromGrants(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []database.ScoreItem{{Name: "ducks", Count: 1}, {Name: "horses", Count: 1}}, held)
 }
+
+func TestDeletedOfferFreesSenderWithoutTransferring(t *testing.T) {
+	m, _ := newTestModule(t, nil)
+	_, err := m.store.GiveScoreItem("guild1", "a", "ducks", 1)
+	require.NoError(t, err)
+	now := m.now()
+	post := func(id string) {
+		t.Helper()
+		_, err := m.store.DraftGift(database.Gift{ID: id, GuildID: "guild1", ChannelID: "shop", Sender: "a", Recipient: "b", Name: "ducks", Count: 1}, now)
+		require.NoError(t, err)
+		_, err = m.store.ActOnGift("guild1", id, "a", "shop", "", "post", now)
+		require.NoError(t, err)
+		require.NoError(t, m.store.BindGift(id, "msg"+id))
+	}
+	post("1")
+	deleted := &discordgo.MessageDelete{Message: &discordgo.Message{GuildID: "guild1", ChannelID: "other", ID: "msg1"}}
+	m.OnMessageDelete(nil, deleted)
+	_, err = m.store.Gift("guild1", "1")
+	require.NoError(t, err)
+	deleted.ChannelID = "shop"
+	m.OnMessageDelete(nil, deleted)
+	_, err = m.store.ActOnGift("guild1", "1", "b", "shop", "msg1", "accept", now)
+	require.ErrorIs(t, err, database.ErrGiftClosed)
+	post("2")
+	m.OnMessageDeleteBulk(nil, &discordgo.MessageDeleteBulk{GuildID: "guild1", ChannelID: "shop", Messages: []string{"other", "msg2"}})
+	post("3")
+	held, err := m.store.GetScoreItems("guild1", "a")
+	require.NoError(t, err)
+	require.Equal(t, []database.ScoreItem{{Name: "ducks", Count: 1}}, held)
+}

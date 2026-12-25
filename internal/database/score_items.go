@@ -616,10 +616,9 @@ func (db *DB) WipeScoreItem(guildID, thing string) (people int, err error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to count wiped score items: %w", err)
 	}
-	if n > 0 {
-		if err := reconcileThings(tx, guildID, scoreItemKey(thing), ""); err != nil {
-			return 0, err
-		}
+	// A newly stocked or requested thing may not have a holder yet.
+	if err := reconcileThings(tx, guildID, scoreItemKey(thing), ""); err != nil {
+		return 0, err
 	}
 	return int(n), tx.Commit()
 }

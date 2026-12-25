@@ -18,6 +18,7 @@ type giftStore interface {
 	ActOnGift(string, string, string, string, string, string, time.Time) (database.Gift, error)
 	BindGift(string, string) error
 	ForgetGift(string) error
+	ForgetDeletedGifts(string, string, []string) error
 	ClosedGifts(time.Time) ([]database.Gift, error)
 }
 
@@ -28,6 +29,28 @@ func (m *Module) HydrateServiceDiscordSession(s *discordgo.Session) error {
 }
 func (m *Module) ScheduledFuncs() map[string]func() error {
 	return map[string]func() error{"@every 1m": m.expireGifts}
+}
+
+func (m *Module) OnMessageDelete(_ *discordgo.Session, e *discordgo.MessageDelete) {
+	if e == nil || e.Message == nil || (e.BeforeDelete != nil && e.BeforeDelete.Author != nil && !e.BeforeDelete.Author.Bot) {
+		return
+	}
+	m.forgetDeletedGifts(e.GuildID, e.ChannelID, []string{e.ID})
+}
+
+func (m *Module) OnMessageDeleteBulk(_ *discordgo.Session, e *discordgo.MessageDeleteBulk) {
+	if e != nil {
+		m.forgetDeletedGifts(e.GuildID, e.ChannelID, e.Messages)
+	}
+}
+
+func (m *Module) forgetDeletedGifts(guild, channel string, messages []string) {
+	if m.store == nil || guild == "" || channel == "" {
+		return
+	}
+	if err := m.store.ForgetDeletedGifts(guild, channel, messages); err != nil {
+		m.config.Logger.Errorf("gift: remove deleted offers: %v", err)
+	}
 }
 
 func (m *Module) expireGifts() error {

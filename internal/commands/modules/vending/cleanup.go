@@ -14,22 +14,27 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// Older versions lost the message ID when replacing a proposal. Recover
-// only vending posts, never unrelated messages in the same channels.
+// A Discord send can succeed without its ID reaching the database. Overlap
+// successful scans by an hour to allow for Discord's search indexing delay.
 func (m *Module) auditControls() error {
 	if m.session == nil || m.db == nil {
 		return nil
 	}
 	guild := m.cfg.GetGamerPalsServerID()
 	st, err := m.db.Vending(guild)
-	if err != nil || !st.Configured() || st.ControlsAudited {
+	if err != nil || !st.Configured() {
 		return err
+	}
+	started := m.now().Unix()
+	var since time.Time
+	if st.LastControlAudit != 0 {
+		since = time.Unix(st.LastControlAudit, 0).Add(-time.Hour)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var candidates []database.VendingMessage
 	for _, channel := range []string{st.Settings.Admin, st.Settings.Channel} {
-		posts, err := msgsearch.BotControlPosts(ctx, m.session, guild, channel)
+		posts, err := msgsearch.BotControlPosts(ctx, m.session, guild, channel, since)
 		if err != nil {
 			return err
 		}
@@ -55,13 +60,15 @@ func (m *Module) auditControls() error {
 				queued++
 			}
 		}
-		cur.ControlsAudited = true
+		cur.LastControlAudit = max(cur.LastControlAudit, started)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	m.cfg.Logger.Infof("vending: queued %d obsolete posts for button cleanup", queued)
+	if queued > 0 {
+		m.cfg.Logger.Infof("vending: queued %d obsolete posts for button cleanup", queued)
+	}
 	return m.retirePosts(guild)
 }
 

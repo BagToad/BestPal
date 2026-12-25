@@ -126,7 +126,7 @@ func TestClosedUntilApprovalAndMaintenanceAreBothCleared(t *testing.T) {
 	click("manual:" + get().ReviewKey)
 	oldKey := get().ReviewKey
 	_, err = m.submitShelf(component("9", "", true), get(), "save-draft", oldKey+":A1", answers{
-		"name": {starters[0]}, "price": {"1"}, "stock": {"3"}, "colour": {"Coral"},
+		"name": {initial.Items[0].Name}, "price": {"1"}, "stock": {"3"}, "colour": {"Coral"},
 	})
 	require.NoError(t, err)
 	require.Contains(t, click("approve:"+oldKey).Content, "proposal changed")
@@ -200,8 +200,9 @@ func TestRenderStockAndClosure(t *testing.T) {
 }
 
 func TestShelfNameFitsWithoutClippingOrPaintingOverTheSign(t *testing.T) {
-	st := starter(database.VendingMachine{})
-	items := fill(st)
+	st, err := testMachine(t).db.Vending("1")
+	require.NoError(t, err)
+	items := st.Items
 	compare := func(prefix string, closed bool) image.Rectangle {
 		t.Helper()
 		draw := func(last string) image.Image {
@@ -386,16 +387,16 @@ func TestLillyReportAndProposalBoundaries(t *testing.T) {
 	rows[1]["evidence"] = []int{1, 2}
 	_, err = parseProposal(raw(), st, report)
 	require.ErrorContains(t, err, "too many new things")
-	rows[1]["name"] = starters[1]
+	rows[1]["name"] = st.Items[1].Name
 	rows[0]["name"] = "aura"
 	_, err = parseProposal(raw(), st, report)
 	require.Error(t, err)
-	rows[0]["name"] = starters[0]
+	rows[0]["name"] = st.Items[0].Name
 	rows[0]["weekly"] = map[string]any{"name": "sticky roll", "price": 1, "stock": 4}
 	_, err = parseProposal(raw(), st, report)
 	require.Error(t, err, "a modifier cannot rename a pinned thing")
 	delete(rows[0], "weekly")
-	rows[2]["name"] = starters[2]
+	rows[2]["name"] = st.Items[2].Name
 	rows[2]["price"] = 0
 	_, err = parseProposal(raw(), st, report)
 	require.Error(t, err)
@@ -459,6 +460,30 @@ func TestStructuredOrderCanBeCorrectedBeforeReview(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, unchanged.Proposal)
 	require.Equal(t, 4, unchanged.Items[1].Stock)
+}
+
+func TestSubmittedOrderSurvivesFinalResponseTimeout(t *testing.T) {
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	calls := 0
+	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
+		calls++
+		_, err := submitCurrentOrder(tools)
+		require.NoError(t, err)
+		return "", context.DeadlineExceeded
+	}
+	p, err := m.buildProposal(t.Context(), "1", st)
+	require.NoError(t, err)
+	require.Equal(t, st.Items, fill(*p))
+	require.Equal(t, 1, calls)
+
+	m.ask = func(context.Context, string, []copilot.Tool) (string, error) {
+		return "", context.DeadlineExceeded
+	}
+	p, err = m.buildProposal(t.Context(), "1", st)
+	require.Error(t, err)
+	require.Nil(t, p)
 }
 
 func TestInvalidOrdersStopAfterOneRetry(t *testing.T) {
@@ -742,4 +767,16 @@ func TestChatRedactionDropsLinksAndMentions(t *testing.T) {
 		{Author: user, Content: "call 555 111 1111"},
 	})
 	require.Equal(t, []string{"hello [member]", ":crickets: :cricket:"}, got)
+}
+
+func TestChatRedactionMatchesWholeNames(t *testing.T) {
+	user := &discordgo.User{Username: "al", GlobalName: "Al Green"}
+	got, _ := redact([]*discordgo.Message{
+		{Author: user, Content: "Al, several small animals. AL Al Green!"},
+		{Author: user, Member: &discordgo.Member{Nick: "Été"}, Content: "été? Été, été2026, al_foo, élèveal."},
+	})
+	require.Equal(t, []string{
+		"[member], several small animals. [member] [member]!",
+		"[member]? [member], été2026, al_foo, élèveal.",
+	}, got)
 }

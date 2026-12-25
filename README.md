@@ -122,7 +122,11 @@ any early preview with a fresh proposal. Each new proposal gets its own
 admin message. Edits and approval update that message. Only the latest
 proposal can be approved. Superseded posts lose their controls. **Reject**
 leaves a short receipt, even for a failed proposal. Dismissing an old
-message never rejects a newer draft.
+message never rejects a newer draft. An hourly check catches stray buttons.
+
+If Discord can't update the public panel, the approval stays saved.
+The receipt shows the update is pending until the panel is live. Reposts
+also retry cleanup of the old message without posting another copy.
 
 The editor and admin message group new things from chat, returning
 things, rotations, weekly modifiers and things staying on the shelves.
@@ -137,7 +141,8 @@ filters per channel and flags channels she couldn't read.
 Lilly submits all six shelves together. She can correct an invalid order
 before it reaches review. If there is still no valid order, the bot retries
 once with the same stock report and chat sample. A failed replacement
-leaves the previous draft available.
+leaves the previous draft available. A valid submission still counts if
+Lilly's final reply times out.
 
 Members who can @mention Lilly can ask her to stock a thing, even a new
 one. A direct request is enough for consideration without enabling chat
@@ -163,7 +168,12 @@ Sales inform the order without forcing a refill or a replacement. Lilly
 can rotate one occupied, unpinned shelf, even after a sellout. Stocked
 shelves get 2 to 6 units at 1 to 3 coins. Without bonuses, prices cannot
 exceed the regular cap. At least two stocked choices must be affordable
-on one weekly allowance.
+on one weekly allowance. Admins can repair prices one shelf at a time
+before approving the full order. Replacing a pinned thing removes its pin.
+
+`/managethings wipe` also removes a thing from stock, pending requests
+and automatic starter choices, even if nobody owns it. This doesn't
+prevent a new request or a deliberate addition later.
 
 An unpinned regular can skip one delivery. To do this in the preview,
 keep its name and price and enter `0` for stock. The shelf stays blank
@@ -183,8 +193,10 @@ In `/vending manage` or the editor, leave the choice to Lilly, skip a
 restock's modifier or queue a specific prompt, even with automatic
 selection off. A queued choice survives retries. It applies once, when
 the restock is approved.
-The next delivery starts from the normal shelves. Bought variants like
-`sticky horse` stay in `/score` and can be given away with `/give`.
+The next delivery starts from the normal shelves. Edits to a regular
+shelf in Lilly's proposal carry over even when another shelf has a
+weekly variant. Bought variants like `sticky horse` stay in `/score`
+and can be given away with `/give`.
 
 To deliver an early preview, select **Force restock** > **Restock now**.
 This applies that exact preview immediately, including edits and any
@@ -198,6 +210,7 @@ nor a forced restock reopens a machine still under maintenance.
 
 `/give user:@friend thing:hotdog` posts an offer after private confirmation.
 Only the recipient can accept or pass. Only the sender can withdraw.
+Deleting an open offer cancels it without transferring anything.
 Coins and event collections can't be gifted.
 
 ## Quick Start

@@ -141,7 +141,7 @@ func (m *Module) handle(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	update := (i.Type == discordgo.InteractionMessageComponent || i.Type == discordgo.InteractionModalSubmit) &&
 		i.Message != nil && i.Message.Flags&discordgo.MessageFlagsEphemeral != 0 && i.Message.Flags&discordgo.MessageFlagsIsComponentsV2 == 0
 	opening := action == "next" || action == "propose"
-	deferReply := opening || action == "save-channels" || action == "commit"
+	deferReply := opening || action == "save-channels" || action == "commit" || action == "approve"
 	if deferReply {
 		ack := &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredChannelMessageWithSource, Data: &data{Flags: discordgo.MessageFlagsEphemeral}}
 		if update && opening {

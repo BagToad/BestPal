@@ -152,8 +152,9 @@ type VendingProposal struct {
 }
 
 type VendingMessage struct {
-	Channel, ID string
-	Dirty       bool
+	Channel, ID  string
+	Dirty        bool
+	PendingPanel bool `json:",omitempty"`
 }
 
 type RetiredVendingMessage struct {
@@ -168,6 +169,7 @@ type VendingMachine struct {
 	Unspent              int64
 	Waiting, Maintenance bool
 	Items                VendingShelf
+	StarterNames         []string
 	ExcludeSales         bool
 	Weeks                []VendingWeek
 	WeeksSinceModifier   int
@@ -184,7 +186,7 @@ type VendingMachine struct {
 	SaleKey, EditKey, ReviewKey, ModifierKey string
 	Panel, Review                            VendingMessage
 	Retired                                  map[string]RetiredVendingMessage `json:",omitempty"`
-	ControlsAudited                          bool                             `json:",omitempty"`
+	LastControlAudit                         int64                            `json:",omitempty"`
 	Suggestions                              []string                         `json:",omitempty"`
 }
 
@@ -231,7 +233,7 @@ func (m *VendingMachine) RetireMessage(post VendingMessage, status string) {
 }
 
 func (m *VendingMachine) RetireReview() {
-	if !m.ReviewClosed() || m.Review.Dirty {
+	if !m.ReviewClosed() || m.Review.Dirty || m.Review.PendingPanel {
 		m.RetireMessage(m.Review, m.ReviewStatus)
 	}
 	m.Review = VendingMessage{}
@@ -249,19 +251,22 @@ func (m *VendingMachine) ChangeReview(status string) {
 
 func loadVending(q queryer, guild string) (VendingMachine, error) {
 	var raw string
+	// Old machines used the same six starters. An explicitly empty list means
+	// all six were wiped, so don't repopulate it on the next read.
+	starters := []string{"warm cinnamon roll", "hotdog", "student loans", "glass of choccy milk", "hotel mattress", "ducks"}
 	err := q.QueryRow(`SELECT state FROM vending_machines WHERE guild_id=?`, guild).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return VendingMachine{
 			Settings: VendingSettings{Day: time.Friday, Hour: 18, Zone: "America/Chicago", Allowance: 1, RegularCap: 3,
 				Cooldown: 3, AutoModifiers: true},
-			Weeks:   []VendingWeek{},
+			Weeks: []VendingWeek{}, StarterNames: starters,
 			EditKey: "setup", Waiting: true, WeeksSinceModifier: 100, Unspent: 1, Modifiers: starterModifiers(),
 		}, nil
 	}
 	if err != nil {
 		return VendingMachine{}, err
 	}
-	var m VendingMachine
+	m := VendingMachine{StarterNames: starters}
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return m, fmt.Errorf("read machine: %w", err)
 	}
@@ -548,7 +553,7 @@ func reconcileThings(tx *sql.Tx, guild, key, to string) error {
 		return err
 	}
 	m, err := loadVending(tx, guild)
-	if err != nil || !m.Configured() {
+	if err != nil {
 		return err
 	}
 	changed := renameShelfItem(&m.Items, key, to)
@@ -575,6 +580,10 @@ func reconcileThings(tx *sql.Tx, guild, key, to string) error {
 	}
 	// A request for the old name must not bring a moderated thing back.
 	matches := func(name string) bool { return scoreItemKey(name) == key }
+	if to == "" && slices.ContainsFunc(m.StarterNames, matches) {
+		m.StarterNames = slices.DeleteFunc(m.StarterNames, matches)
+		changed = true
+	}
 	if slices.ContainsFunc(m.Suggestions, matches) {
 		m.Suggestions = slices.DeleteFunc(m.Suggestions, matches)
 		if m.Proposal != nil {

@@ -22,6 +22,9 @@ func proposalSummary(st database.VendingMachine) string {
 
 	var chat, requested, returning, added, outgoing, modified, keeping []string
 	for j, offer := range p.Items {
+		if offer.Name == "" {
+			continue
+		}
 		addition := p.Additions[j]
 		// Compare the two regular lineups. A weekly variant doesn't evict its
 		// regular, and moving an item to another slot isn't a rotation.

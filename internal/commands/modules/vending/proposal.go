@@ -62,7 +62,8 @@ func normalShelf(st database.VendingMachine) database.VendingShelf {
 		items = st.Modifier.Base
 	}
 	for j, item := range st.Items {
-		items[j].Color, items[j].Pinned = item.Color, item.Pinned
+		items[j].Color = item.Color
+		items[j].Pinned = item.Pinned && strings.EqualFold(items[j].Name, item.Name)
 		items[j].Skipped = false
 	}
 	return items
@@ -84,7 +85,7 @@ func stockReport(st database.VendingMachine, things []database.ScoreItemStats) r
 		byName[strings.ToLower(thing.Name)] = counts
 	}
 	if len(r.Names) < len(codes) {
-		for _, name := range starters {
+		for _, name := range st.StarterNames {
 			if byName[strings.ToLower(name)] == nil {
 				r.Names = append(r.Names, name)
 			}
@@ -225,22 +226,32 @@ func validate(p database.VendingProposal, c database.VendingSettings) error {
 	return validateShelf(p.Items, c)
 }
 
+func validateItem(code string, s database.VendingItem, c database.VendingSettings) error {
+	if database.NormalizeScoreItemName(s.Name) == "" || !safeText(s.Name) {
+		return fmt.Errorf("%s needs a distinct, plain name (up to 100 characters)", code)
+	}
+	if s.Stock < 2 || s.Stock > 6 || s.Price < 1 || s.Price > 3 || (!c.Bonuses && int64(s.Price) > c.RegularCap) {
+		return fmt.Errorf("%s needs 2 to 6 units and a reachable price of 1 to 3 coins", code)
+	}
+	if !slices.Contains(colours, s.Color) {
+		return fmt.Errorf("choose a shelf colour for %s", code)
+	}
+	if s.Skipped && s.Pinned {
+		return fmt.Errorf("%s is pinned and must be stocked", code)
+	}
+	return nil
+}
+
 func validateShelf(items database.VendingShelf, c database.VendingSettings) error {
 	seen := map[string]bool{}
 	affordable := 0
 	for j, s := range items {
+		if err := validateItem(codes[j], s, c); err != nil {
+			return err
+		}
 		key := strings.ToLower(database.NormalizeScoreItemName(s.Name))
-		if key == "" || seen[key] || !safeText(s.Name) {
+		if seen[key] {
 			return fmt.Errorf("%s needs a distinct, plain name (up to 100 characters)", codes[j])
-		}
-		if s.Stock < 2 || s.Stock > 6 || s.Price < 1 || s.Price > 3 || (!c.Bonuses && int64(s.Price) > c.RegularCap) {
-			return fmt.Errorf("%s needs 2 to 6 units and a reachable price of 1 to 3 coins", codes[j])
-		}
-		if !slices.Contains(colours, s.Color) {
-			return fmt.Errorf("choose a shelf colour for %s", codes[j])
-		}
-		if s.Skipped && s.Pinned {
-			return fmt.Errorf("%s is pinned and must be stocked", codes[j])
 		}
 		if !s.Skipped && int64(s.Price) <= min(c.Allowance, c.RegularCap) {
 			affordable++
@@ -362,7 +373,7 @@ func starter(st database.VendingMachine) database.VendingProposal {
 		if s.Name != "" {
 			continue
 		}
-		for _, n := range starters {
+		for _, n := range st.StarterNames {
 			if !slices.ContainsFunc(p.Items[:], func(it database.VendingItem) bool { return strings.EqualFold(n, it.Name) }) {
 				p.Items[j] = database.VendingItem{Name: n, Price: 1, Stock: 4, Color: colours[j]}
 				break
@@ -374,8 +385,6 @@ func starter(st database.VendingMachine) database.VendingProposal {
 	}
 	return p
 }
-
-var starters = []string{"warm cinnamon roll", "hotdog", "student loans", "glass of choccy milk", "hotel mattress", "ducks"}
 
 func (m *Module) buildProposal(ctx context.Context, guild string, st database.VendingMachine) (*database.VendingProposal, error) {
 	if m.ask == nil {
@@ -438,16 +447,20 @@ func (m *Module) requestOrder(ctx context.Context, st database.VendingMachine, r
 	submit.SkipPermission = true
 	tools := append([]copilot.Tool{stock, submit}, historyTools(st.Weeks)...)
 	raw, err := m.ask(ctx, prompt, tools)
+	mu.Lock()
+	defer mu.Unlock()
+	// A validated tool submission is complete even if the final reply times out.
+	if submitted != nil {
+		if err != nil {
+			m.cfg.Logger.Warn("vending: draft session interrupted after submission")
+		}
+		return submitted, nil
+	}
 	if err != nil {
 		return nil, errors.New("draft session failed")
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	if !read {
 		return nil, fmt.Errorf("%w: missing stock report", errInvalidDraft)
-	}
-	if submitted != nil {
-		return submitted, nil
 	}
 	// Some models still answer directly. Apply exactly the same validation
 	// to a single JSON object, never extract a partial draft from prose.
@@ -687,6 +700,7 @@ func redact(messages []*discordgo.Message) ([]string, map[string]int) {
 	var filter *regexp.Regexp
 	if len(patterns) > 0 {
 		filter = regexp.MustCompile("(?i)(" + strings.Join(patterns, "|") + ")")
+		filter.Longest()
 	}
 	lines := []string{}
 	used := make(map[string]int)
@@ -697,10 +711,35 @@ func redact(messages []*discordgo.Message) ([]string, map[string]int) {
 			continue
 		}
 		if filter != nil {
-			text = filter.ReplaceAllString(text, "[member]")
+			text = maskMemberNames(text, filter)
 		}
 		lines = append(lines, text)
 		used[msg.ChannelID]++
 	}
 	return lines, used
+}
+
+func maskMemberNames(text string, filter *regexp.Regexp) string {
+	// Go's regexp word boundaries are ASCII-only. Check adjacent runes without
+	// consuming the separator between two names.
+	word := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || r == '_'
+	}
+	var out strings.Builder
+	start := 0
+	for _, span := range filter.FindAllStringIndex(text, -1) {
+		before, _ := utf8.DecodeLastRuneInString(text[:span[0]])
+		after, _ := utf8.DecodeRuneInString(text[span[1]:])
+		if word(before) || word(after) {
+			continue
+		}
+		out.WriteString(text[start:span[0]])
+		out.WriteString("[member]")
+		start = span[1]
+	}
+	if start == 0 {
+		return text
+	}
+	out.WriteString(text[start:])
+	return out.String()
 }

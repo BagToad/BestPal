@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -171,6 +172,20 @@ func (db *DB) BindGift(id, message string) error {
 
 func (db *DB) ForgetGift(id string) error {
 	_, err := db.conn.Exec(`DELETE FROM thing_gifts WHERE id=?`, id)
+	return err
+}
+
+// A deleted offer has no buttons left to withdraw it or receipt to update.
+func (db *DB) ForgetDeletedGifts(guild, channel string, messages []string) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	args := []any{guild, channel}
+	for _, id := range messages {
+		args = append(args, id)
+	}
+	_, err := db.conn.Exec(`DELETE FROM thing_gifts WHERE guild_id=? AND channel_id=? AND status='open'
+		AND message_id<>'' AND message_id IN (?`+strings.Repeat(",?", len(messages)-1)+`)`, args...)
 	return err
 }
 

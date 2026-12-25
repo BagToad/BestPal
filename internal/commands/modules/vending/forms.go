@@ -84,6 +84,9 @@ func shelfForm(st database.VendingMachine, j int, draft bool) *data {
 	id := "save-live:" + st.EditKey + ":" + codes[j]
 	if draft {
 		s = st.Proposal.Items[j]
+		if s.Name == "" {
+			s = database.VendingItem{Price: 1, Stock: 4, Color: colours[j]}
+		}
 		id = "save-draft:" + st.ReviewKey + ":" + codes[j]
 		stock := "Normal stock (2 to 6)"
 		if st.Proposal.Modifier != nil {
@@ -254,6 +257,9 @@ func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachi
 				}
 				cur.Next = next
 			}
+			if c.Channel != cur.Settings.Channel || c.Admin != cur.Settings.Admin {
+				cur.LastControlAudit = 0
+			}
 			cur.Settings = c
 			cur.InvalidateReview()
 			if cur.ReviewKey == "" {
@@ -316,10 +322,15 @@ func (m *Module) submitShelf(i *discordgo.InteractionCreate, st database.Vending
 		return message("Use 1 to 3 coins and 2 to 6 units."), nil
 	}
 	p := *st.Proposal
-	item := &p.Items[j]
+	before := p.Items[j]
+	item := before
 	item.Name = database.NormalizeScoreItemName(v.one("name"))
 	item.Stock, item.Price, item.Color = int(n), int(price), color
-	item.Skipped = false
+	item.Skipped = n == 0
+	if !strings.EqualFold(item.Name, before.Name) {
+		item.Pinned = false
+		p.Additions[j] = nil
+	}
 	if n == 0 {
 		regular := normalShelf(st)[j]
 		if regular.Name == "" || regular.Pinned {
@@ -329,20 +340,27 @@ func (m *Module) submitShelf(i *discordgo.InteractionCreate, st database.Vending
 			return message(fmt.Sprintf("To skip %s, keep **%s** at %s.", code, clean(regular.Name), coins(int64(regular.Price)))), nil
 		}
 		item.Stock = regular.Stock
-		if p.Modifier != nil {
-			effect := *p.Modifier
-			effect.Base[j] = *item
-			p.Modifier = &effect
-		}
-		item.Skipped = true
-	}
-	if item.Skipped || !strings.EqualFold(item.Name, st.Proposal.Items[j].Name) {
 		p.Additions[j] = nil
 	}
-	p.Reasons[j] = "Edited by an admin."
-	if err := validate(p, st.Settings); err != nil {
+	// A cap change can leave several shelves needing repair. Check the whole
+	// lineup at approval, not while the admin is fixing one shelf at a time.
+	if err := validateItem(code, item, st.Settings); err != nil {
 		return message(err.Error() + "."), nil
 	}
+	if p.Modifier != nil {
+		effect := *p.Modifier
+		base := &effect.Base[j]
+		// A manual modifier needs a valid regular order before its weekly
+		// changes. A wipe or a lower cap can leave that order needing repair.
+		if item.Skipped || (!p.Manual && before == *base) || (p.Manual && validateShelf(effect.Base, st.Settings) != nil) {
+			*base = item
+			base.Skipped = false
+		}
+		base.Pinned = item.Pinned
+		p.Modifier = &effect
+	}
+	p.Items[j] = item
+	p.Reasons[j] = "Edited by an admin."
 	err := m.changeDraft(guild, key, func(cur *database.VendingMachine) error {
 		cur.Proposal = &p
 		cur.ChangeReview("ready")

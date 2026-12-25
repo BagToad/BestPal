@@ -96,6 +96,14 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 	if !st.Configured() {
 		return manager(st), nil
 	}
+	if action == "review" || action == "retry" || action == "manual" || action == "reject" {
+		if oldPost(i, st.Review) && (arg != st.ReviewKey || st.Review.ID != "") {
+			return m.dismissPost(i, action == "reject")
+		}
+		if action == "reject" && arg != st.ReviewKey && i.Message != nil && i.Message.Flags&discordgo.MessageFlagsEphemeral != 0 {
+			return message("Preview closed. The current restock hasn't changed."), nil
+		}
+	}
 	if action == "next" || action == "propose" {
 		st, err := m.advanceRestock(guild, st, m.now())
 		if err != nil {
@@ -158,7 +166,7 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 	}
 	if arg != st.ReviewKey || st.BuildingSince != 0 {
 		if action == "approve" || action == "force" || action == "review" || action == "retry" || action == "reject" {
-			return message("The proposal changed.", row(secondary("next", "Next delivery"))), nil
+			return message("The proposal changed."), nil
 		}
 		return nil, database.ErrVendingStale
 	}
@@ -171,8 +179,8 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		}
 		err := m.changeDraft(guild, arg, func(cur *database.VendingMachine) error {
 			p := starter(*cur)
+			cur.RetireReview()
 			cur.Proposal = &p
-			cur.Review = database.VendingMessage{}
 			cur.ChangeReview("ready")
 			return nil
 		})
@@ -182,14 +190,10 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 		return m.currentPreview(guild)
 	case "retry":
 		return m.askAgain(i, st), nil
-	}
-	if st.Proposal == nil {
-		return nil, database.ErrVendingStale
-	}
-	switch action {
-	case "review":
-		return preview(st)
 	case "reject":
+		if st.ReviewClosed() {
+			return message("This proposal is already closed."), nil
+		}
 		return m.confirm(i, "admin", "Reject proposal", message("Discard this proposal? A due restock will stay out of order until another proposal is approved."), func() (*data, error) {
 			err := m.changeDraft(guild, arg, func(cur *database.VendingMachine) error {
 				cur.Proposal = nil
@@ -198,6 +202,13 @@ func (m *Module) admin(i *discordgo.InteractionCreate, st database.VendingMachin
 			})
 			return message("Proposal rejected. No stock or prices changed."), err
 		}), nil
+	}
+	if st.Proposal == nil {
+		return nil, database.ErrVendingStale
+	}
+	switch action {
+	case "review":
+		return preview(st)
 	case "approve", "force":
 		force := action == "force"
 		if !st.Waiting && !force {
@@ -236,7 +247,7 @@ func (m *Module) deliver(guild, key, user string, force bool) (*data, error) {
 		return approve(cur, user, m.now(), force)
 	})
 	if errors.Is(err, database.ErrVendingStale) {
-		return message("The proposal changed.", row(secondary("next", "Next delivery"))), nil
+		return message("The proposal changed."), nil
 	}
 	if err != nil {
 		return nil, err
@@ -370,11 +381,7 @@ func (m *Module) liveAction(i *discordgo.InteractionCreate, st database.VendingM
 	case "pin":
 		err := m.change(i.GuildID, key, func(cur *database.VendingMachine) error {
 			cur.Items[j].Pinned = !s.Pinned
-			if cur.Proposal != nil || cur.BuildingSince != 0 {
-				cur.Proposal = nil
-				cur.BuildingSince = 0
-				cur.ChangeReview("invalidated")
-			}
+			cur.InvalidateReview()
 			return nil
 		})
 		return message(fmt.Sprintf("%s · Pinned: %t. Request a fresh proposal if one was pending.", label, !s.Pinned)), err

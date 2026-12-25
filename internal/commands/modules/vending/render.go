@@ -38,11 +38,15 @@ var loadArt = sync.OnceValues(func() (sprites, error) {
 	return a, nil
 })
 
-func enlargedPNG(src image.Image, scale int) ([]byte, error) {
+func enlarge(src image.Image, scale int) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, src.Bounds().Dx()*scale, src.Bounds().Dy()*scale))
 	draw.NearestNeighbor.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	return dst
+}
+
+func encodePNG(img image.Image) ([]byte, error) {
 	var b bytes.Buffer
-	if err := png.Encode(&b, dst); err != nil {
+	if err := png.Encode(&b, img); err != nil {
 		return nil, err
 	}
 	return b.Bytes(), nil
@@ -81,7 +85,9 @@ func render(items database.VendingShelf, closed bool) ([]byte, error) {
 	if !closed && total == 0 {
 		draw.Draw(img, image.Rect(86, 33, 176, 159), a.shelves, image.Pt(810, 0), draw.Src)
 	}
-	return enlargedPNG(img, 3)
+	panel := enlarge(img, 3)
+	drawShelfNames(panel, items, closed, total == 0)
+	return encodePNG(panel)
 }
 
 func keypad(slot int) ([]byte, error) {
@@ -91,5 +97,5 @@ func keypad(slot int) ([]byte, error) {
 	}
 	key := image.NewRGBA(image.Rect(0, 0, 21, 39))
 	draw.Draw(key, key.Bounds(), a.controls, image.Pt(21*slot, 0), draw.Src)
-	return enlargedPNG(key, 4)
+	return encodePNG(enlarge(key, 4))
 }

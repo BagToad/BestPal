@@ -42,8 +42,10 @@ Discord data is used only to operate GamerPals community features, including:
   Each new proposal from Lilly samples up to 500 messages per selected
   channel from the last seven days. DMs, threads, the review channel,
   attachments and bot messages are not used. The private review shows how
-  many messages were shared with Lilly per channel. Members' messages are
-  not used to set individual prices or decide who can buy.
+  many messages were shared with Lilly per channel. Separately, a member
+  can @mention Lilly to suggest a thing for the machine, even when chat
+  history is off. Members' messages are not used to set individual prices
+  or decide who can buy.
 
 ## Storage and retention
 
@@ -66,8 +68,12 @@ Discord data is used only to operate GamerPals community features, including:
   balances, approved stock, up to eight scheduled weeks of per-thing
   prices, stock and sales totals, and the pending proposal. It keeps reasons,
   per-channel message counts and whether an addition came from chat, not
-  the sampled chats. Modifier prompts stay
-  until edited or deleted. A queued copy stays until replaced or approved.
+  the sampled chats. Direct requests store the item name, not the requester
+  or the original message, until a proposal that considered it is approved.
+  Obsolete vending controls are removed using the bot's own messages in
+  the configured panel and review channels. Failed cleanups keep channel
+  and message IDs for retry. Modifier prompts stay until edited or deleted.
+  A queued copy stays until replaced or approved.
   Purchase and wallet adjustment history is pruned at weekly rollover
   after 90 days. Bonus reasons are also posted to the admin channel.
 

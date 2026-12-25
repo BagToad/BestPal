@@ -20,7 +20,7 @@ func proposalSummary(st database.VendingMachine) string {
 		return slices.IndexFunc(shelf[:], func(s database.VendingItem) bool { return strings.EqualFold(s.Name, name) })
 	}
 
-	var chat, returning, added, outgoing, modified, keeping []string
+	var chat, requested, returning, added, outgoing, modified, keeping []string
 	for j, offer := range p.Items {
 		addition := p.Additions[j]
 		// Compare the two regular lineups. A weekly variant doesn't evict its
@@ -57,6 +57,8 @@ func proposalSummary(st database.VendingMachine) string {
 		case addition == nil:
 			// Manual and older drafts have no evidence of where the item came from.
 			group, action = &added, "Added it"
+		case itemIndex(p.Considered, offer.Name) >= 0:
+			group, action = &requested, "Picked this request"
 		case addition.FromChat:
 			group, action = &chat, "Added it"
 		default:
@@ -75,6 +77,7 @@ func proposalSummary(st database.VendingMachine) string {
 		}
 	}
 	section("**New from chat**", chat)
+	section("**Requested**", requested)
 	section("**Returning**", returning)
 	section("**Added**", added)
 	section("**Rotating out**", outgoing)

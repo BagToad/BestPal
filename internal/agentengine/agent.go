@@ -215,6 +215,7 @@ func (a *Agent) run(ctx context.Context, client *copilot.Client, prompt string, 
 	if err != nil {
 		return "", fmt.Errorf("create session: %w", err)
 	}
+	caller.Message = prompt
 	agentctx.Register(sess.SessionID, caller)
 	defer func() {
 		agentctx.Unregister(sess.SessionID)

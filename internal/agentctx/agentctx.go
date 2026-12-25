@@ -12,6 +12,9 @@ type Caller struct {
 	GuildID   string
 	ChannelID string
 	IsAdmin   bool
+	// The original mention, without the bot tag. Tools can check that a
+	// requested name came from this message rather than another tool's output.
+	Message string `json:"-"`
 }
 
 var (

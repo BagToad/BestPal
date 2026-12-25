@@ -92,8 +92,10 @@ environment (see `config.example.yaml`).
    history is off by default. Notify members before selecting any public
    channels for ideas. See [PRIVACY.md](PRIVACY.md).
 
-Each rectangle is one unit. Pick a thing to see the price and confirm
-privately. It goes straight into `/score`, not a separate collection.
+Each rectangle is one unit. Pixel labels beside the shelf codes shrink
+or wrap to fit. Emoji use their text names on the image. Pick a thing
+to see the price and confirm privately. It goes straight into `/score`,
+not a separate collection.
 
 **My coins** shows your total balance privately, including bonus coins.
 New machines add one coin a week and let players save up to three regular
@@ -111,7 +113,9 @@ without Lilly, choose **Build manually** in `/vending manage`.
 At the scheduled time the machine goes **Out of order**. Lilly replaces
 any early preview with a fresh proposal. Each new proposal gets its own
 admin message. Edits and approval update that message. Only the latest
-proposal can be approved.
+proposal can be approved. Superseded posts lose their controls. **Reject**
+leaves a short receipt, even for a failed proposal. Dismissing an old
+message never rejects a newer draft.
 
 The editor and admin message group new things from chat, returning
 things, rotations, weekly modifiers and things staying on the shelves.
@@ -128,10 +132,18 @@ before it reaches review. If there is still no valid order, the bot retries
 once with the same stock report and chat sample. A failed replacement
 leaves the previous draft available.
 
+Members who can @mention Lilly can ask her to stock a thing, even a new
+one. A direct request is enough for consideration without enabling chat
+history. Lilly can give it a rare appearance, choose the quantity or
+pass. A suggestion never reserves anything or changes a pending order.
+The machine holds up to 50 distinct requests. Repeats don't add weight.
+Approving a draft from Lilly clears the requests she saw, not later ones.
+
 Lilly can bring back any eligible general thing that members hold, even
 if nobody mentioned it this week. Buying the same thing adds to your
-existing `/score` and `/leaderboard` count. Lilly can also invent one
-regular per order, backed by two distinct messages from the ideas channels.
+existing `/score` and `/leaderboard` count. There can be one new regular
+per order. Apart from exact member requests, inventions need two distinct
+messages from the ideas channels.
 
 For restocks, `price_history` shows Lilly each offer's price and how many
 units sold out of the quantity stocked. `sales_by_price` compares sales,

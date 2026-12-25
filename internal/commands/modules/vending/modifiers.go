@@ -185,10 +185,7 @@ func (m *Module) queueModifier(i *discordgo.InteractionCreate, st database.Vendi
 				return database.ErrVendingStale
 			}
 			cur.NextModifier = next
-			if cur.Proposal != nil {
-				cur.Proposal = nil
-				cur.ChangeReview("invalidated")
-			} else {
+			if !cur.InvalidateReview() {
 				cur.ReviewKey = rand.Text()
 			}
 			out = manager(*cur)

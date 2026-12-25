@@ -255,11 +255,7 @@ func (m *Module) submit(i *discordgo.InteractionCreate, st database.VendingMachi
 				cur.Next = next
 			}
 			cur.Settings = c
-			if cur.Proposal != nil || cur.BuildingSince != 0 {
-				cur.Proposal = nil
-				cur.BuildingSince = 0
-				cur.ChangeReview("invalidated")
-			}
+			cur.InvalidateReview()
 			if cur.ReviewKey == "" {
 				cur.ReviewKey = rand.Text()
 			}

@@ -25,6 +25,7 @@ import (
 const (
 	prefix     = "vend:"
 	panelTitle = "🐸"
+	panelImage = "lillys-pad.png"
 	green      = 0x82e1ac
 )
 
@@ -133,7 +134,8 @@ func interactionAction(i *discordgo.InteractionCreate) (string, string) {
 
 func (m *Module) handle(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	action, arg := interactionAction(i)
-	update := i.Type == discordgo.InteractionMessageComponent && i.Message != nil && i.Message.Flags&discordgo.MessageFlagsEphemeral != 0 && i.Message.Flags&discordgo.MessageFlagsIsComponentsV2 == 0
+	update := (i.Type == discordgo.InteractionMessageComponent || i.Type == discordgo.InteractionModalSubmit) &&
+		i.Message != nil && i.Message.Flags&discordgo.MessageFlagsEphemeral != 0 && i.Message.Flags&discordgo.MessageFlagsIsComponentsV2 == 0
 	opening := action == "next" || action == "propose"
 	deferReply := opening || action == "save-channels" || action == "commit"
 	if deferReply {
@@ -295,6 +297,9 @@ func (m *Module) player(i *discordgo.InteractionCreate, action, arg string) (*da
 		return nil, err
 	}
 	if !st.Configured() || i.Message == nil || i.Message.ID != st.Panel.ID || i.ChannelID != st.Settings.Channel {
+		if st.Configured() && oldPost(i, st.Panel) {
+			return m.dismissPost(i, false)
+		}
 		return message("Use the current Lilly's Pad panel."), nil
 	}
 	if action == "help" {

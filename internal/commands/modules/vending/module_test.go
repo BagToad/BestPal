@@ -195,6 +195,39 @@ func TestRenderStockAndClosure(t *testing.T) {
 	require.Equal(t, next.At(16, 16), closed.At(16, 16))
 }
 
+func TestShelfNameFitsWithoutClippingOrPaintingOverTheSign(t *testing.T) {
+	st := starter(database.VendingMachine{})
+	items := fill(st)
+	compare := func(closed bool) image.Rectangle {
+		t.Helper()
+		draw := func(last string) image.Image {
+			items[2].Name = strings.Repeat("W", 99) + last
+			data, err := render(items, closed)
+			require.NoError(t, err)
+			img, err := png.Decode(bytes.NewReader(data))
+			require.NoError(t, err)
+			return img
+		}
+		a, b := draw("I"), draw("W")
+		var changed image.Rectangle
+		for y := range a.Bounds().Dy() {
+			for x := range a.Bounds().Dx() {
+				if a.At(x, y) != b.At(x, y) {
+					changed = changed.Union(image.Rect(x, y, x+1, y+1))
+				}
+			}
+		}
+		return changed
+	}
+	items[2].Left = 0
+	changed := compare(false)
+	require.False(t, changed.Empty(), "a sold-out shelf still shows the last character")
+	require.True(t, changed.In(image.Rect(303, 267, 525, 288)), "only A3's label can change: %v", changed)
+	require.True(t, compare(true).Empty(), "the taped sign covers A3")
+	items[2].Skipped = true
+	require.True(t, compare(false).Empty(), "an omitted shelf must not show its regular")
+}
+
 func TestScheduleMaintainsLocalTimeAcrossDST(t *testing.T) {
 	c := database.VendingSettings{Day: time.Friday, Hour: 18, Zone: "America/Chicago"}
 	now := time.Date(2026, 3, 7, 0, 0, 0, 0, time.UTC)

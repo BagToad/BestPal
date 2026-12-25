@@ -27,6 +27,9 @@ func (m *Module) HydrateServiceDiscordSession(s *discordgo.Session) error {
 		if err := m.tick(); err != nil {
 			m.cfg.Logger.Errorf("vending: startup: %v", err)
 		}
+		if err := m.auditControls(); err != nil {
+			m.cfg.Logger.Errorf("vending: audit controls: %v", err)
+		}
 	}()
 	return nil
 }
@@ -48,14 +51,20 @@ func (m *Module) restorePanels() error {
 			continue
 		}
 		msg, err := m.session.ChannelMessage(post.Channel, post.ID)
-		if err == nil && post.ID == st.Panel.ID && len(msg.Embeds) == 1 && msg.Embeds[0].Title != panelTitle {
+		if err == nil && post.ID == st.Panel.ID && len(msg.Attachments) == 1 && msg.Attachments[0].Filename == "machine.png" {
+			// The previous artwork had no shelf names. Replace it in place once.
+			panel, renderErr := panelMessage(st, m.now())
+			if renderErr != nil {
+				return renderErr
+			}
+			err = m.post(st, panel, false, false)
+		} else if err == nil && post.ID == st.Panel.ID && len(msg.Embeds) == 1 && msg.Embeds[0].Title != panelTitle {
 			msg.Embeds[0].Title = panelTitle
 			_, err = m.session.ChannelMessageEditEmbeds(post.Channel, post.ID, msg.Embeds)
 		}
 		// Refresh an open review after a layout change without replacing the
 		// draft, invalidating its controls or editing past deliveries.
-		if err == nil && post.ID == st.Review.ID && st.Proposal != nil && len(msg.Embeds) == 1 &&
-			msg.Embeds[0].Description != reviewMessage(st).Embeds[0].Description {
+		if err == nil && post.ID == st.Review.ID && reviewNeedsRefresh(st, msg) {
 			err = m.db.UpdateVending(guild, func(cur *database.VendingMachine) error {
 				if cur.Review == post && cur.ReviewKey == st.ReviewKey {
 					cur.Review.Dirty = true
@@ -74,7 +83,7 @@ func (m *Module) restorePanels() error {
 }
 
 func (m *Module) ScheduledFuncs() map[string]func() error {
-	return map[string]func() error{"@every 1m": m.tick}
+	return map[string]func() error{"@every 1m": m.tick, "@hourly": m.auditControls}
 }
 
 func nextRestock(c database.VendingSettings, now time.Time) (int64, error) {
@@ -194,7 +203,7 @@ func (m *Module) publish(repost bool) error {
 		}
 		err = errors.Join(err, e)
 	}
-	return err
+	return errors.Join(err, m.retirePosts(guild))
 }
 
 func missingMessage(err error) bool {
@@ -250,19 +259,28 @@ func (m *Module) post(st database.VendingMachine, msg *discordgo.MessageSend, re
 		if target.ID != old.ID || target.Channel != old.Channel {
 			return database.ErrVendingStale
 		}
+		if fresh && old.ID != "" && old.ID != id {
+			if review {
+				cur.RetireMessage(old, "superseded")
+			} else {
+				cur.RetireMessage(old, "repost")
+			}
+		}
 		*target = database.VendingMessage{Channel: channel, ID: id, Dirty: dirty}
 		return nil
 	})
 	if err != nil {
 		if fresh {
-			err = errors.Join(err, m.session.ChannelMessageDelete(channel, id))
+			// The post went out but could not be bound. Keep a retry path if
+			// Discord also fails to remove the untracked copy.
+			if removeErr := m.session.ChannelMessageDelete(channel, id); removeErr != nil && !missingMessage(removeErr) {
+				err = errors.Join(err, removeErr, m.db.UpdateVending(m.cfg.GetGamerPalsServerID(), func(cur *database.VendingMachine) error {
+					cur.RetireMessage(database.VendingMessage{Channel: channel, ID: id}, "superseded")
+					return nil
+				}))
+			}
 		}
 		return err
-	}
-	if !review && fresh && old.ID != "" && old.ID != id {
-		if err := m.session.ChannelMessageDelete(old.Channel, old.ID); err != nil && !missingMessage(err) {
-			return fmt.Errorf("retire old panel: %w", err)
-		}
 	}
 	return nil
 }
@@ -273,7 +291,7 @@ func panelMessage(st database.VendingMachine, now time.Time) (*discordgo.Message
 	if err != nil {
 		return nil, err
 	}
-	embed := &discordgo.MessageEmbed{Title: panelTitle, Color: green, Image: &discordgo.MessageEmbedImage{URL: "attachment://machine.png"}}
+	embed := &discordgo.MessageEmbed{Title: panelTitle, Color: green, Image: &discordgo.MessageEmbedImage{URL: "attachment://" + panelImage}}
 	pick := discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: prefix + "pick:" + st.SaleKey, Placeholder: "Choose a thing"}
 	available := false
 	for j, item := range st.Items {
@@ -310,7 +328,7 @@ func panelMessage(st database.VendingMachine, now time.Time) (*discordgo.Message
 		pick.Options = []discordgo.SelectMenuOption{{Label: pick.Placeholder, Value: "-"}}
 	}
 	return &discordgo.MessageSend{
-		Embeds: []*discordgo.MessageEmbed{embed}, Files: []*discordgo.File{pngFile("machine.png", img)},
+		Embeds: []*discordgo.MessageEmbed{embed}, Files: []*discordgo.File{pngFile(panelImage, img)},
 		Components:      []discordgo.MessageComponent{row(pick), row(secondary("coins", "My coins"), secondary("help", "How to give"))},
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	}, nil
@@ -349,6 +367,10 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 		note = fmt.Sprintf("Early preview. Next scheduled restock <t:%d:R>.", st.Next)
 	}
 	switch st.ReviewStatus {
+	case "rejected":
+		embed.Description = "Proposal rejected."
+	case "invalidated":
+		embed.Description = "Proposal closed. Things or settings changed."
 	case "approved":
 		embed.Description = fmt.Sprintf("<@%s> approved the restock. **%d units** delivered to <#%s>.", st.ReviewedBy, quantity(st.Items), st.Settings.Channel)
 		if st.Modifier != nil {
@@ -384,10 +406,6 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 		} else {
 			embed.Color = 0xffc174
 			switch st.ReviewStatus {
-			case "rejected":
-				embed.Description = "Proposal rejected. "
-			case "invalidated":
-				embed.Description = "Things or settings changed. Request a fresh proposal. "
 			case "invalid-order":
 				embed.Description = "Lilly couldn't submit a valid six-shelf order. Ask Lilly again or build one manually. "
 			default:
@@ -396,10 +414,7 @@ func reviewMessage(st database.VendingMachine) *discordgo.MessageSend {
 			embed.Description += note
 			buttons = append(buttons, secondary("manual:"+st.ReviewKey, "Build manually"))
 		}
-		buttons = append(buttons, secondary("retry:"+st.ReviewKey, "Ask Lilly again"))
-		if st.Proposal != nil {
-			buttons = append(buttons, button("reject:"+st.ReviewKey, "Reject", discordgo.DangerButton))
-		}
+		buttons = append(buttons, secondary("retry:"+st.ReviewKey, "Ask Lilly again"), button("reject:"+st.ReviewKey, "Reject", discordgo.DangerButton))
 	}
 	msg := &discordgo.MessageSend{Embeds: []*discordgo.MessageEmbed{embed}, Components: []discordgo.MessageComponent{}}
 	if len(buttons) > 0 {
@@ -431,7 +446,7 @@ func (m *Module) OnMessageDelete(_ *discordgo.Session, e *discordgo.MessageDelet
 			cur.InvalidateQuotes()
 		}
 		if e.ID == cur.Review.ID {
-			cur.Review = database.VendingMessage{Dirty: cur.ReviewStatus != "approved"}
+			cur.Review = database.VendingMessage{Dirty: !cur.ReviewClosed()}
 		}
 		return nil
 	})

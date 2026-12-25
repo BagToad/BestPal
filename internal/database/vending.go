@@ -142,17 +142,23 @@ type VendingAddition struct {
 }
 
 type VendingProposal struct {
-	Items     VendingShelf
-	Reasons   [ShelfCount]string
-	Additions [ShelfCount]*VendingAddition
-	Modifier  *VendingEffect
-	Manual    bool
-	Ideas     []VendingIdeaCount
+	Items      VendingShelf
+	Reasons    [ShelfCount]string
+	Additions  [ShelfCount]*VendingAddition
+	Modifier   *VendingEffect
+	Manual     bool
+	Ideas      []VendingIdeaCount
+	Considered []string `json:",omitempty"`
 }
 
 type VendingMessage struct {
 	Channel, ID string
 	Dirty       bool
+}
+
+type RetiredVendingMessage struct {
+	Channel string
+	Status  string
 }
 
 type VendingMachine struct {
@@ -177,6 +183,9 @@ type VendingMachine struct {
 	// other shoppers' quotes or a pending approval.
 	SaleKey, EditKey, ReviewKey, ModifierKey string
 	Panel, Review                            VendingMessage
+	Retired                                  map[string]RetiredVendingMessage `json:",omitempty"`
+	ControlsAudited                          bool                             `json:",omitempty"`
+	Suggestions                              []string                         `json:",omitempty"`
 }
 
 func (m VendingMachine) Configured() bool {
@@ -192,15 +201,50 @@ func (m *VendingMachine) InvalidateQuotes() {
 	m.Panel.Dirty = true
 }
 
-func (m *VendingMachine) ChangeReview(status string) {
-	m.ReviewStatus = status
-	m.ReviewKey = rand.Text()
-	if status == "building" || status == "due" {
-		// Keep the last delivery's message. Post the next one when it is ready.
-		m.Review = VendingMessage{}
+func (m VendingMachine) ReviewClosed() bool {
+	return m.ReviewStatus == "approved" || m.ReviewStatus == "rejected" || m.ReviewStatus == "invalidated"
+}
+
+// Failed attempts still have a live recovery card, even without a draft.
+func (m *VendingMachine) InvalidateReview() bool {
+	if m.Proposal == nil && m.BuildingSince == 0 && m.ReviewStatus != "failed" && m.ReviewStatus != "invalid-order" {
+		return false
+	}
+	m.Proposal = nil
+	m.BuildingSince = 0
+	m.ChangeReview("invalidated")
+	return true
+}
+
+// Record the old address in the same transaction that replaces it. A failed
+// Discord edit must remain retryable even if the bot restarts.
+func (m *VendingMachine) RetireMessage(post VendingMessage, status string) {
+	if post.ID == "" || post.Channel == "" {
 		return
 	}
-	m.Review.Dirty = true
+	if m.Retired == nil {
+		m.Retired = make(map[string]RetiredVendingMessage)
+	}
+	if prior, pending := m.Retired[post.ID]; !pending || status == "rejected" && prior.Status != "approved" && prior.Status != "repost" {
+		m.Retired[post.ID] = RetiredVendingMessage{Channel: post.Channel, Status: status}
+	}
+}
+
+func (m *VendingMachine) RetireReview() {
+	if !m.ReviewClosed() || m.Review.Dirty {
+		m.RetireMessage(m.Review, m.ReviewStatus)
+	}
+	m.Review = VendingMessage{}
+}
+
+func (m *VendingMachine) ChangeReview(status string) {
+	if status == "building" || status == "due" {
+		m.RetireReview()
+	} else {
+		m.Review.Dirty = true
+	}
+	m.ReviewStatus = status
+	m.ReviewKey = rand.Text()
 }
 
 func loadVending(q queryer, guild string) (VendingMachine, error) {
@@ -523,13 +567,20 @@ func reconcileThings(tx *sql.Tx, guild, key, to string) error {
 		}
 	}
 	if (m.Proposal != nil && (affected || changed)) || m.BuildingSince != 0 {
-		m.Proposal = nil
-		m.BuildingSince = 0
-		m.ChangeReview("invalidated")
+		m.InvalidateReview()
 		changed = true
 	}
 	if changed {
 		m.EditKey = rand.Text()
+	}
+	// A request for the old name must not bring a moderated thing back.
+	matches := func(name string) bool { return scoreItemKey(name) == key }
+	if slices.ContainsFunc(m.Suggestions, matches) {
+		m.Suggestions = slices.DeleteFunc(m.Suggestions, matches)
+		if m.Proposal != nil {
+			m.Proposal.Considered = slices.DeleteFunc(m.Proposal.Considered, matches)
+		}
+		changed = true
 	}
 	// Keep the shop totals, but don't revive a wiped name or count a merged
 	// thing twice in the same week.

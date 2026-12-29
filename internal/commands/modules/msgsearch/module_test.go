@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"gamerpal/internal/commands/types"
 	"gamerpal/internal/config"
+	"gamerpal/internal/database"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/stretchr/testify/assert"
@@ -36,6 +39,56 @@ func TestRetirementOnlyMatchesOwnBoard(t *testing.T) {
 	require.False(t, retiredBoard(msg, "someone-else"))
 	msg.Embeds[0].Title = "Another attachment"
 	require.False(t, retiredBoard(msg, "bot"))
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRetiredBoardCleanupWithLargeImageHistory(t *testing.T) {
+	db, err := database.NewDB(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.SQLDB().Exec(`INSERT INTO retired_panels (guild_id, channel_id, message_id) VALUES ('1', '2', '3')`)
+	require.NoError(t, err)
+
+	s, err := discordgo.New("")
+	require.NoError(t, err)
+	s.State.User = &discordgo.User{ID: "7"}
+	reply := func(status int, body string) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	searches, deletes := 0, 0
+	s.Client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/channels/2/messages/3"):
+			return reply(404, `{"code":10008,"message":"Unknown Message"}`)
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/guilds/1/messages/search"):
+			searches++
+			q := r.URL.Query()
+			require.Equal(t, "7", q.Get("author_id"))
+			if q.Get("attachment_filename") != "puzzle.jpg" {
+				// The old board is past Discord's offset limit in a search of all images.
+				return reply(200, `{"total_results":10001}`)
+			}
+			return reply(200, `{"total_results":1,"messages":[[
+				{"id":"4","channel_id":"6","author":{"id":"7"},"embeds":[{"title":"Other post"}],"attachments":[{"filename":"puzzle.jpg"}]},
+				{"id":"5","channel_id":"6","author":{"id":"7"},"embeds":[{"title":"🧩 Community Slide Puzzle"}],"attachments":[{"filename":"puzzle.jpg"}]}
+			]]}`)
+		case r.Method == "DELETE" && strings.HasSuffix(r.URL.Path, "/channels/6/messages/5"):
+			deletes++
+			return reply(204, "")
+		default:
+			return nil, fmt.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		}
+	})
+	m := New(&types.Dependencies{DB: db, Config: config.NewMockConfig(map[string]any{"gamerpals_server_id": "1"})})
+	m.session = s
+	cleanup := m.ScheduledFuncs()["@hourly"]
+	require.NoError(t, cleanup())
+	require.NoError(t, cleanup())
+	require.Equal(t, 1, searches)
+	require.Equal(t, 1, deletes)
 }
 
 func (f *fakeIndex) search(_ context.Context, _ string, q url.Values) (*searchResponse, error) {

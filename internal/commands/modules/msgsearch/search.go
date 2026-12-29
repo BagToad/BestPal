@@ -33,6 +33,7 @@ type searchParams struct {
 	ChannelID   string
 	MentionsID  string
 	Has         string
+	Filename    string
 	Pinned      *bool
 	MinID       string
 	MaxID       string
@@ -58,6 +59,7 @@ func (p searchParams) values(offset int) url.Values {
 	set("channel_id", p.ChannelID)
 	set("mentions", p.MentionsID)
 	set("has", p.Has)
+	set("attachment_filename", p.Filename)
 	set("min_id", p.MinID)
 	set("max_id", p.MaxID)
 	set("sort_by", p.SortBy)

@@ -96,6 +96,7 @@ type triviaDraft struct {
 	GameName         string
 	PendingTeam      []teamDraft
 	Notice           string
+	SavedRoundID     int64
 	touched          time.Time
 }
 
@@ -428,7 +429,7 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 				Text: "Answers are locked once cast • Vote counts stay hidden until the round ends",
 			},
 		}
-		if d.PhotoURL != "" && validImageURL(d.PhotoURL) {
+		if d.SavedRoundID == 0 && d.PhotoURL != "" && validImageURL(d.PhotoURL) {
 			embed.Thumbnail = &discordgo.MessageEmbedThumbnail{URL: d.PhotoURL}
 		}
 		return embed
@@ -456,7 +457,7 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 				Label:       truncate(label, 100),
 				Value:       strconv.Itoa(idx),
 				Description: desc,
-				Emoji:       parseComponentEmoji(opt.Emoji),
+				Emoji:       d.optionComponentEmoji(opt.Emoji),
 			}
 			opts = append(opts, menuOpt)
 		}
@@ -533,7 +534,7 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 				Label:   truncate(lbl, 100),
 				Value:   strconv.Itoa(idx),
 				Default: opt.IsCorrect,
-				Emoji:   parseComponentEmoji(opt.Emoji),
+				Emoji:   d.optionComponentEmoji(opt.Emoji),
 			})
 		}
 		minCorrect := 1
@@ -570,6 +571,10 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 		modeStyle := discordgo.SecondaryButton
 		if d.TeamMode {
 			modeStyle = discordgo.PrimaryButton
+		}
+		postLabel, cancelLabel := "Post / Queue Question", "Cancel"
+		if d.SavedRoundID != 0 {
+			postLabel, cancelLabel = "Retry Question", "Cancel Question"
 		}
 
 		return []discordgo.MessageComponent{
@@ -618,15 +623,16 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 						Style:    modeStyle,
 						CustomID: d.id(wizModeToggleID),
 						Emoji:    &discordgo.ComponentEmoji{Name: "👥"},
+						Disabled: d.SavedRoundID != 0,
 					},
 					discordgo.Button{
-						Label:    "Post / Queue Question",
+						Label:    postLabel,
 						Style:    discordgo.SuccessButton,
 						CustomID: d.id(wizPostID),
 						Emoji:    &discordgo.ComponentEmoji{Name: "🚀"},
 					},
 					discordgo.Button{
-						Label:    "Cancel",
+						Label:    cancelLabel,
 						Style:    discordgo.DangerButton,
 						CustomID: d.id(wizCancelID),
 					},
@@ -731,19 +737,37 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		m.respondEphemeral(s, i, "This trivia setup is already finished.")
 		return
 	}
+	if d.SavedRoundID != 0 && d.ActiveGame != nil && !m.canManageTrivia(i, d.ActiveGame.CreatorID) {
+		m.respondEphemeral(s, i, "❌ Only this game's host or a moderator can edit the saved question.")
+		return
+	}
 	d.Notice = ""
 	d.responseDeferred = false
 
 	switch base {
 	case wizCancelID:
+		content := "❌ Trivia setup cancelled."
+		if d.SavedRoundID != 0 && d.ActiveGame != nil {
+			if !m.deferWizard(s, i, d) {
+				return
+			}
+			err := m.cancelFailedQuestion(s, d.ActiveGame.ID, d.SavedRoundID)
+			if err != nil && !errors.Is(err, database.ErrTriviaRoundClosed) {
+				d.Notice = "❌ Could not cancel the saved question. Please try again."
+				m.logError("Cancel saved trivia question", err)
+				m.updateWizardMessage(s, i, d)
+				return
+			}
+			content = "Question cancelled."
+			if errors.Is(err, database.ErrTriviaRoundClosed) {
+				content = "This saved question has already been handled."
+			}
+		}
 		m.dropDraft(d)
-		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseUpdateMessage,
-			Data: &discordgo.InteractionResponseData{
-				Content:    "❌ Trivia setup cancelled.",
-				Embeds:     []*discordgo.MessageEmbed{},
-				Components: []discordgo.MessageComponent{},
-			},
+		m.respondWizard(s, i, d, &discordgo.InteractionResponseData{
+			Content:    content,
+			Embeds:     []*discordgo.MessageEmbed{},
+			Components: []discordgo.MessageComponent{},
 		})
 		return
 
@@ -767,6 +791,11 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		return
 
 	case wizModeToggleID:
+		if d.SavedRoundID != 0 {
+			d.Notice = "Retry or cancel the saved question before changing games."
+			m.updateWizardMessage(s, i, d)
+			return
+		}
 		games, err := m.db.ListActiveTriviaGamesByCreator(d.ChannelID, d.CreatorID)
 		if err != nil {
 			d.Notice = "❌ Could not load active games."
@@ -780,6 +809,12 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		return
 
 	case wizTeamSelectID:
+		if d.SavedRoundID != 0 {
+			d.Notice = "Retry or cancel the saved question before changing games."
+			d.Page = pageMain
+			m.updateWizardMessage(s, i, d)
+			return
+		}
 		vals := i.MessageComponentData().Values
 		if len(vals) > 0 {
 			if strings.HasPrefix(vals[0], "page:") {
@@ -802,6 +837,10 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 					d.TeamMode = game.TeamMode
 					d.CreatingNewGame = false
 					d.Page = pageMain
+					if err := m.restoreFailedQuestionForGame(d, game); err != nil {
+						d.Notice = "❌ Could not restore the game's rejected question."
+						m.logError("Restore rejected trivia question", err)
+					}
 				}
 			}
 		}
@@ -1079,8 +1118,17 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		}
 		round, err := m.postTriviaRound(s, d)
 		if err != nil && round == nil {
+			if d.SavedRoundID != 0 && errors.Is(err, database.ErrTriviaRoundClosed) {
+				m.dropDraft(d)
+				m.respondWizard(s, i, d, &discordgo.InteractionResponseData{
+					Content: "This saved question has already been handled.",
+					Embeds:  []*discordgo.MessageEmbed{}, Components: []discordgo.MessageComponent{},
+				})
+				return
+			}
 			if errors.Is(err, database.ErrTriviaGameEnded) || errors.Is(err, database.ErrTriviaGameNotFound) {
 				d.ActiveGame = nil
+				d.SavedRoundID = 0
 				d.Page = pageTeams
 				if games, gErr := m.db.ListActiveTriviaGamesByCreator(d.ChannelID, d.CreatorID); gErr == nil {
 					d.ActiveGames = games
@@ -1089,6 +1137,13 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 			} else {
 				d.Notice = fmt.Sprintf("❌ Failed to post trivia round: %v", err)
 			}
+			m.updateWizardMessage(s, i, d)
+			return
+		}
+		if round.Status == database.TriviaRoundStatusFailed {
+			d.SavedRoundID = round.ID
+			d.Notice = rejectedQuestionNotice
+			m.logError("Post rejected trivia question", err)
 			m.updateWizardMessage(s, i, d)
 			return
 		}

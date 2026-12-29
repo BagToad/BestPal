@@ -44,13 +44,19 @@ type triviaTestRequest struct {
 }
 
 type triviaTestHTTP struct {
-	mu           sync.Mutex
-	requests     []triviaTestRequest
-	messages     []triviaTestPayload
-	failQuestion bool
-	failReveal   bool
-	failPin      bool
-	onQuestion   func()
+	mu               sync.Mutex
+	requests         []triviaTestRequest
+	messages         []triviaTestPayload
+	failQuestion     bool
+	failReveal       bool
+	failPin          bool
+	onQuestion       func()
+	invalidEmoji     string
+	invalidImage     string
+	rejectedAssets   int
+	failNotification bool
+	failEndPage      bool
+	endPageAttempts  int
 }
 
 func (h *triviaTestHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -67,15 +73,29 @@ func (h *triviaTestHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 	h.requests = append(h.requests, triviaTestRequest{r.Method, r.URL.Path, string(raw)})
 	status, body := 200, `{"id":"reply"}`
 	switch {
+	case (h.invalidEmoji != "" && strings.Contains(string(raw), `"id":"`+h.invalidEmoji+`"`)) ||
+		(h.invalidImage != "" && strings.Contains(string(raw), `"url":"`+h.invalidImage+`"`)):
+		h.rejectedAssets++
+		status, body = 400, `{"code":50035,"message":"Invalid emoji or image"}`
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/channels/2/messages"):
 		var payload triviaTestPayload
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return nil, err
 		}
+		endPage := len(payload.Embeds) > 0 && strings.HasPrefix(payload.Embeds[0].Title, "🏆 Trivia Ended:")
+		if endPage {
+			h.endPageAttempts++
+		}
 		switch {
 		case h.failQuestion && strings.HasPrefix(payload.Nonce, "tq-"):
 			h.failQuestion = false
-			status, body = 400, `{"code":50035,"message":"Injected question failure"}`
+			status, body = 403, `{"code":50013,"message":"Missing permissions"}`
+		case h.failNotification && strings.HasPrefix(payload.Nonce, "tn-") && strings.HasSuffix(payload.Nonce, "-1"):
+			h.failNotification = false
+			status, body = 400, `{"code":50035,"message":"Injected notification failure"}`
+		case h.failEndPage && endPage && h.endPageAttempts == 2:
+			h.failEndPage = false
+			status, body = 400, `{"code":50035,"message":"Injected leaderboard failure"}`
 		case h.failReveal && strings.Contains(payload.Content, "Trivia Round Ended"):
 			h.failReveal = false
 			status, body = 400, `{"code":50035,"message":"Injected reveal failure"}`

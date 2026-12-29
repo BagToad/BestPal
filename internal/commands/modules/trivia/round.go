@@ -39,7 +39,8 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) (*databas
 		})
 	}
 
-	round, err := m.db.CreateTriviaRound(&database.TriviaRound{
+	candidate := &database.TriviaRound{
+		ID:              d.SavedRoundID,
 		GuildID:         d.GuildID,
 		ChannelID:       d.ChannelID,
 		CreatorID:       d.CreatorID,
@@ -50,14 +51,32 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) (*databas
 		Status:          database.TriviaRoundStatusQueued,
 		DurationSeconds: int(dur.Dur / time.Second),
 		CreatedAt:       m.now(),
-	}, dbOpts)
+	}
+	var round *database.TriviaRound
+	var err error
+	if d.SavedRoundID != 0 {
+		candidate.CreatorID = d.ActiveGame.CreatorID
+		round, err = m.db.RetryTriviaRound(candidate, dbOpts)
+	} else {
+		round, err = m.db.CreateTriviaRound(candidate, dbOpts)
+	}
 	if err != nil {
 		return nil, err
+	}
+	if d.SavedRoundID != 0 {
+		m.logError("Refresh retried trivia question", m.refreshGameLobby(s, &database.TriviaGame{ID: gameID}))
 	}
 
 	posted, err := m.postNextQueuedRound(s, gameID)
 	if posted != nil && posted.ID == round.ID {
 		return posted, err
+	}
+	if err != nil {
+		saved, loadErr := m.db.GetTriviaRound(round.ID)
+		if loadErr != nil {
+			return round, errors.Join(err, loadErr)
+		}
+		return saved, err
 	}
 	return round, err
 }
@@ -1012,7 +1031,7 @@ func renderTeamLobbyEmbed(game *database.TriviaGame, teams []database.TriviaTeam
 	if game.TeamMode {
 		title = "👥 Team Trivia: " + displayGameName(game)
 	}
-	return &discordgo.MessageEmbed{
+	embed := &discordgo.MessageEmbed{
 		Title:       truncate(title, 256),
 		Description: truncate(sb.String(), 4096),
 		Color:       utils.Colors.Fancy(),
@@ -1020,6 +1039,13 @@ func renderTeamLobbyEmbed(game *database.TriviaGame, teams []database.TriviaTeam
 			Text: "Host can end this game anytime with /trivia-end or the button below",
 		},
 	}
+	if game.FailedRoundID != 0 {
+		embed.Fields = []*discordgo.MessageEmbedField{{
+			Name:  "A question couldn't be posted",
+			Value: "The host can edit the rejected question or cancel it to continue the queue.",
+		}}
+	}
+	return embed
 }
 
 func renderTeamLobbyComponents(game *database.TriviaGame, teams []database.TriviaTeam) []discordgo.MessageComponent {
@@ -1068,6 +1094,12 @@ func renderTeamLobbyComponents(game *database.TriviaGame, teams []database.Trivi
 	rows = append(rows, discordgo.ActionsRow{
 		Components: controls,
 	})
+	if game.FailedRoundID != 0 {
+		rows = append(rows, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+			discordgo.Button{Label: "Edit Question", Style: discordgo.PrimaryButton, CustomID: fmt.Sprintf("trivia:game:questionedit:%d:%d", game.ID, game.FailedRoundID)},
+			discordgo.Button{Label: "Cancel Question", Style: discordgo.DangerButton, CustomID: fmt.Sprintf("trivia:game:questioncancel:%d:%d", game.ID, game.FailedRoundID)},
+		}})
+	}
 	return rows
 }
 
@@ -1305,17 +1337,25 @@ func (m *Module) deliverEndedTeamGame(s *discordgo.Session, game *database.Trivi
 		}
 	}
 	pingContent := buildEndedTeamGamePingContent(finalTeams)
-	for idx, embed := range embedsToPost {
+	if game.EndedAnnouncementSentChunks < 0 || game.EndedAnnouncementSentChunks > len(embedsToPost) {
+		return endedEmbed, errors.New("trivia game announcement progress exceeds its final leaderboard")
+	}
+	for idx := game.EndedAnnouncementSentChunks; idx < len(embedsToPost); idx++ {
+		embed := embedsToPost[idx]
 		content := ""
 		if idx == 0 {
 			content = pingContent
 		}
-		if _, err := s.ChannelMessageSendComplex(game.ChannelID, &discordgo.MessageSend{
+		if _, err := sendTriviaMessage(s, game.ChannelID, &discordgo.MessageSend{
 			Content: content, Embeds: []*discordgo.MessageEmbed{embed},
 			AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{discordgo.AllowedMentionTypeUsers}},
-		}); err != nil {
+		}, fmt.Sprintf("te-%x-%x", game.ID, idx)); err != nil {
 			return endedEmbed, fmt.Errorf("send ended trivia game announcement: %w", err)
 		}
+		if err := m.db.SaveTriviaGameEndProgress(game.ID, idx+1); err != nil {
+			return endedEmbed, fmt.Errorf("save ended trivia game announcement progress: %w", err)
+		}
+		game.EndedAnnouncementSentChunks = idx + 1
 	}
 	if err := m.db.MarkTriviaGameEndedAnnouncementSent(game.ID); err != nil {
 		return endedEmbed, err

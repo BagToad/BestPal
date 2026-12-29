@@ -527,10 +527,12 @@ func TestTriviaMigrationPreservesLegacyTeamGames(t *testing.T) {
 		ALTER TABLE trivia_games DROP COLUMN team_mode;
 		ALTER TABLE trivia_games DROP COLUMN enrollment_closed;
 		ALTER TABLE trivia_games DROP COLUMN pin_pending;
+		ALTER TABLE trivia_games DROP COLUMN ended_announcement_sent_chunks;
 		ALTER TABLE trivia_rounds DROP COLUMN duration_seconds;
 		ALTER TABLE trivia_rounds DROP COLUMN team_results_json;
 		ALTER TABLE trivia_rounds DROP COLUMN notification_user_ids;
 		ALTER TABLE trivia_rounds DROP COLUMN notification_sent_chunks;
+		ALTER TABLE trivia_rounds DROP COLUMN notification_payload;
 		ALTER TABLE trivia_rounds DROP COLUMN pin_pending;
 	`)
 	require.NoError(t, err)
@@ -555,4 +557,41 @@ func TestTriviaMigrationPreservesLegacyTeamGames(t *testing.T) {
 	for _, pin := range pins {
 		require.True(t, pin.Pin)
 	}
+}
+
+func TestTriviaFailedQuestionRetryPreservesIdentityAndProtectsOpenVotes(t *testing.T) {
+	db, err := NewDB(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	game, _, err := db.CreateTriviaGame("g", "c", "host", "Quiz", nil)
+	require.NoError(t, err)
+	round, err := db.CreateTriviaRound(&TriviaRound{
+		GuildID: "g", ChannelID: "c", CreatorID: "host", GameID: &game.ID,
+		Question: "Rejected", Status: TriviaRoundStatusQueued, DurationSeconds: 300,
+	}, []TriviaOption{{Label: "A", IsCorrect: true}, {Label: "B"}})
+	require.NoError(t, err)
+	_, err = db.ClaimNextTriviaRound(game.ID)
+	require.NoError(t, err)
+	require.NoError(t, db.MarkTriviaRoundFailed(round.ID))
+	candidate := *round
+	candidate.Question = "Corrected"
+	retried, err := db.RetryTriviaRound(&candidate, []TriviaOption{{Label: "C", IsCorrect: true}, {Label: "D"}})
+	require.NoError(t, err)
+	require.Equal(t, round.ID, retried.ID)
+	require.NotEqual(t, round.Options[0].ID, retried.Options[0].ID)
+	_, err = db.ClaimNextTriviaRound(game.ID)
+	require.NoError(t, err)
+	_, err = db.PublishTriviaRound(round.ID, "message", time.Now())
+	require.NoError(t, err)
+	_, err = db.RecordTriviaVote(round.ID, "player", []int64{retried.Options[0].ID}, true)
+	require.NoError(t, err)
+	_, err = db.RetryTriviaRound(&candidate, round.Options)
+	require.ErrorIs(t, err, ErrTriviaRoundClosed)
+	require.ErrorIs(t, db.CancelFailedTriviaRound(game.ID, round.ID), ErrTriviaRoundClosed)
+	stored, err := db.GetTriviaRound(round.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Corrected", stored.Question)
+	count, err := db.CountTriviaVoters(round.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
 }

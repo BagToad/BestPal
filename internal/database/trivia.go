@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS trivia_games (
 	created_at              INTEGER NOT NULL,
 	ended_at                INTEGER,
 	final_standings_json    TEXT NOT NULL DEFAULT '',
-	ended_announcement_sent BOOLEAN NOT NULL DEFAULT 0
+	ended_announcement_sent BOOLEAN NOT NULL DEFAULT 0,
+	ended_announcement_sent_chunks INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_trivia_games_channel_status ON trivia_games(channel_id, status);
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS trivia_rounds (
 	team_results_json        TEXT NOT NULL DEFAULT '',
 	notification_user_ids    TEXT NOT NULL DEFAULT '[]',
 	notification_sent_chunks INTEGER NOT NULL DEFAULT 0,
+	notification_payload     TEXT NOT NULL DEFAULT '',
 	pin_pending              BOOLEAN NOT NULL DEFAULT 0,
 	status                   TEXT NOT NULL DEFAULT 'open',
 	ends_at                  INTEGER,
@@ -140,6 +142,7 @@ const (
 	TriviaRoundStatusClosed    = "closed"
 	TriviaRoundStatusQueued    = "queued"
 	TriviaRoundStatusPosting   = "posting"
+	TriviaRoundStatusFailed    = "failed"
 	TriviaRoundStatusCancelled = "cancelled"
 
 	TriviaGameStatusActive = "active"
@@ -148,19 +151,21 @@ const (
 
 // TriviaGame represents an active or completed trivia session in a channel.
 type TriviaGame struct {
-	ID                    int64
-	GuildID               string
-	ChannelID             string
-	CreatorID             string
-	Name                  string
-	LobbyMessageID        string
-	TeamMode              bool
-	EnrollmentClosed      bool
-	Status                string
-	CreatedAt             time.Time
-	EndedAt               *time.Time
-	FinalStandingsJSON    string
-	EndedAnnouncementSent bool
+	ID                          int64
+	GuildID                     string
+	ChannelID                   string
+	CreatorID                   string
+	Name                        string
+	LobbyMessageID              string
+	TeamMode                    bool
+	EnrollmentClosed            bool
+	Status                      string
+	CreatedAt                   time.Time
+	EndedAt                     *time.Time
+	FinalStandingsJSON          string
+	EndedAnnouncementSent       bool
+	EndedAnnouncementSentChunks int
+	FailedRoundID               int64
 }
 
 // migrateTrivia applies additive schema migrations for existing trivia tables.
@@ -277,10 +282,12 @@ func (db *DB) migrateTrivia() error {
 		{"trivia_games", "team_mode", "BOOLEAN NOT NULL DEFAULT 1"},
 		{"trivia_games", "enrollment_closed", "BOOLEAN NOT NULL DEFAULT 0"},
 		{"trivia_games", "pin_pending", "BOOLEAN NOT NULL DEFAULT 0"},
+		{"trivia_games", "ended_announcement_sent_chunks", "INTEGER NOT NULL DEFAULT 0"},
 		{"trivia_rounds", "duration_seconds", "INTEGER NOT NULL DEFAULT 0"},
 		{"trivia_rounds", "team_results_json", "TEXT NOT NULL DEFAULT ''"},
 		{"trivia_rounds", "notification_user_ids", "TEXT NOT NULL DEFAULT '[]'"},
 		{"trivia_rounds", "notification_sent_chunks", "INTEGER NOT NULL DEFAULT 0"},
+		{"trivia_rounds", "notification_payload", "TEXT NOT NULL DEFAULT ''"},
 		{"trivia_rounds", "pin_pending", "BOOLEAN NOT NULL DEFAULT 0"},
 	} {
 		var count int
@@ -344,6 +351,7 @@ type TriviaRound struct {
 	TeamResultsJSON        string
 	NotificationUserIDs    []string
 	NotificationSentChunks int
+	NotificationPayload    string
 }
 
 // TriviaOption represents one selectable answer option for a TriviaRound.
@@ -456,6 +464,25 @@ func (db *DB) CreateTriviaRound(round *TriviaRound, options []TriviaOption) (*Tr
 		return nil, fmt.Errorf("get trivia round id: %w", err)
 	}
 
+	insertedOpts, err := insertTriviaOptions(tx, roundID, options)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit trivia round: %w", err)
+	}
+
+	out := *round
+	out.ID = roundID
+	out.Status = status
+	out.TeamMode = teamMode
+	out.CreatedAt = createdAt
+	out.Options = insertedOpts
+	return &out, nil
+}
+
+func insertTriviaOptions(tx *sql.Tx, roundID int64, options []TriviaOption) ([]TriviaOption, error) {
 	insertedOpts := make([]TriviaOption, 0, len(options))
 	for idx, opt := range options {
 		pos := opt.Position
@@ -479,17 +506,7 @@ func (db *DB) CreateTriviaRound(round *TriviaRound, options []TriviaOption) (*Tr
 		insertedOpts = append(insertedOpts, opt)
 	}
 
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit trivia round: %w", err)
-	}
-
-	out := *round
-	out.ID = roundID
-	out.Status = status
-	out.TeamMode = teamMode
-	out.CreatedAt = createdAt
-	out.Options = insertedOpts
-	return &out, nil
+	return insertedOpts, nil
 }
 
 // SetTriviaRoundMessageID stores the posted Discord message ID for a round.
@@ -509,12 +526,12 @@ func (db *DB) GetTriviaRound(roundID int64) (*TriviaRound, error) {
 
 	err := db.conn.QueryRow(`
 		SELECT r.id, r.guild_id, r.channel_id, r.message_id, r.creator_id, r.game_id, COALESCE(g.name, ''), COALESCE(g.team_mode, 0), r.title, r.question, r.photo_url, r.multi_select, r.status, r.ends_at, r.created_at, r.closed_at, r.announcement_sent, r.announcement_payload, r.announcement_sent_chunks,
-		       r.duration_seconds, r.team_results_json, r.notification_user_ids, r.notification_sent_chunks
+		       r.duration_seconds, r.team_results_json, r.notification_user_ids, r.notification_sent_chunks, r.notification_payload
 		FROM trivia_rounds r
 		LEFT JOIN trivia_games g ON g.id = r.game_id
 		WHERE r.id = ?
 	`, roundID).Scan(&r.ID, &r.GuildID, &r.ChannelID, &r.MessageID, &r.CreatorID, &gameID, &r.GameName, &r.TeamMode, &r.Title, &r.Question, &r.PhotoURL, &r.MultiSelect, &r.Status, &endsAt, &createdAt, &closedAt, &r.AnnouncementSent, &r.AnnouncementPayload, &r.AnnouncementSentChunks,
-		&r.DurationSeconds, &r.TeamResultsJSON, &notificationUsers, &r.NotificationSentChunks)
+		&r.DurationSeconds, &r.TeamResultsJSON, &notificationUsers, &r.NotificationSentChunks, &r.NotificationPayload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTriviaRoundNotFound
 	}
@@ -1151,10 +1168,10 @@ func (db *DB) GetTriviaGame(gameID int64) (*TriviaGame, error) {
 	var createdAt int64
 	var endedAt sql.NullInt64
 	err := db.conn.QueryRow(`
-		SELECT id, guild_id, channel_id, creator_id, name, lobby_message_id, team_mode, enrollment_closed, status, created_at, ended_at, final_standings_json, ended_announcement_sent
+		SELECT id, guild_id, channel_id, creator_id, name, lobby_message_id, team_mode, enrollment_closed, status, created_at, ended_at, final_standings_json, ended_announcement_sent, ended_announcement_sent_chunks
 		FROM trivia_games
 		WHERE id = ?
-	`, gameID).Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.Name, &g.LobbyMessageID, &g.TeamMode, &g.EnrollmentClosed, &g.Status, &createdAt, &endedAt, &g.FinalStandingsJSON, &g.EndedAnnouncementSent)
+	`, gameID).Scan(&g.ID, &g.GuildID, &g.ChannelID, &g.CreatorID, &g.Name, &g.LobbyMessageID, &g.TeamMode, &g.EnrollmentClosed, &g.Status, &createdAt, &endedAt, &g.FinalStandingsJSON, &g.EndedAnnouncementSent, &g.EndedAnnouncementSentChunks)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTriviaGameNotFound
 	}
@@ -1441,7 +1458,7 @@ func (db *DB) EndTriviaGame(gameID int64, now time.Time) ([]TriviaTeam, error) {
 	}
 	if _, err := tx.Exec(`
 		UPDATE trivia_games
-		SET final_standings_json = ?, ended_announcement_sent = 0
+		SET final_standings_json = ?, ended_announcement_sent = 0, ended_announcement_sent_chunks = 0
 		WHERE id = ?
 	`, string(standingsBytes), gameID); err != nil {
 		return nil, fmt.Errorf("persist final trivia standings: %w", err)
@@ -1453,8 +1470,8 @@ func (db *DB) EndTriviaGame(gameID int64, now time.Time) ([]TriviaTeam, error) {
 	if _, err := tx.Exec(`DELETE FROM trivia_teams WHERE game_id = ?`, gameID); err != nil {
 		return nil, fmt.Errorf("clear trivia teams: %w", err)
 	}
-	if _, err := tx.Exec(`UPDATE trivia_rounds SET status = ? WHERE game_id = ? AND status IN (?, ?)`,
-		TriviaRoundStatusCancelled, gameID, TriviaRoundStatusQueued, TriviaRoundStatusPosting); err != nil {
+	if _, err := tx.Exec(`UPDATE trivia_rounds SET status = ? WHERE game_id = ? AND status IN (?, ?, ?)`,
+		TriviaRoundStatusCancelled, gameID, TriviaRoundStatusQueued, TriviaRoundStatusPosting, TriviaRoundStatusFailed); err != nil {
 		return nil, fmt.Errorf("cancel queued trivia questions: %w", err)
 	}
 

@@ -91,6 +91,10 @@ Posting another question while one is open queues it. Queued questions
 post in order after the previous results, even after a bot restart.
 Their timers start when they post. Durations include 12 hours.
 
+If Discord rejects a question, the host can use **Edit Question** or
+**Cancel Question** in the lobby. Reopening `/trivia` also restores the
+rejected question. Cancelling it lets the queue continue.
+
 Each correct individual answer earns 1 point. Teams submit one collective
 answer: the most common complete ballot among members who voted. A correct
 team answer earns 1 point, regardless of team size. An internal tie picks

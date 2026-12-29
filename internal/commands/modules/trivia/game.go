@@ -1,6 +1,7 @@
 package trivia
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -95,8 +96,22 @@ func (m *Module) gameForInteraction(s *discordgo.Session, i *discordgo.Interacti
 }
 
 func (m *Module) refreshGameLobby(s *discordgo.Session, game *database.TriviaGame) error {
+	game, err := m.db.GetTriviaGame(game.ID)
+	if err != nil {
+		return err
+	}
+	if game.Status != database.TriviaGameStatusActive {
+		return database.ErrTriviaGameEnded
+	}
 	if game.LobbyMessageID == "" {
 		return nil
+	}
+	failed, err := m.db.GetFailedTriviaRound(game.ID)
+	if err != nil {
+		return err
+	}
+	if failed != nil {
+		game.FailedRoundID = failed.ID
 	}
 	teams, err := m.db.GetTriviaTeams(game.ID)
 	if err != nil {
@@ -140,6 +155,10 @@ func (m *Module) handleGameControl(s *discordgo.Session, i *discordgo.Interactio
 	}
 	if game.Status != database.TriviaGameStatusActive {
 		m.respondEphemeral(s, i, "🏁 This trivia game has ended.")
+		return
+	}
+	if action == "questionedit" || action == "questioncancel" {
+		m.handleFailedQuestionControl(s, i, game, action, parts)
 		return
 	}
 	if action == "leaderboard" || action == "leaderboardpost" {
@@ -394,22 +413,37 @@ func buildLeaderboardEmbeds(game *database.TriviaGame, teams []database.TriviaTe
 	return append(embeds, &discordgo.MessageEmbed{Title: truncate("🧠 "+displayGameName(game)+" Leaderboard", 256), Description: description, Color: utils.Colors.Info()})
 }
 
-func (m *Module) leaderboardEmbeds(game *database.TriviaGame) ([]*discordgo.MessageEmbed, error) {
+func (m *Module) leaderboardEmbeds(gameID int64) (*database.TriviaGame, []*discordgo.MessageEmbed, error) {
+	gmu := m.gameMutex(gameID)
+	gmu.Lock()
+	defer gmu.Unlock()
+	game, err := m.db.GetTriviaGame(gameID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if game.Status != database.TriviaGameStatusActive {
+		return nil, nil, database.ErrTriviaGameEnded
+	}
 	teams, err := m.db.GetTriviaTeams(game.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	players, err := m.db.GetTriviaPlayers(game.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return buildLeaderboardEmbeds(game, teams, players), nil
+	return game, buildLeaderboardEmbeds(game, teams, players), nil
 }
 
 func (m *Module) showLeaderboard(s *discordgo.Session, i *discordgo.InteractionCreate, game *database.TriviaGame, page int, post bool) {
-	embeds, err := m.leaderboardEmbeds(game)
+	game, embeds, err := m.leaderboardEmbeds(game.ID)
 	if err != nil {
-		m.respondEphemeral(s, i, "❌ Could not load the leaderboard.")
+		if errors.Is(err, database.ErrTriviaGameEnded) {
+			m.respondEphemeral(s, i, "🏁 This trivia game has ended.")
+		} else {
+			m.respondEphemeral(s, i, "❌ Could not load the leaderboard.")
+			m.logError("Load trivia leaderboard", err)
+		}
 		return
 	}
 	if post {

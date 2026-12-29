@@ -9,8 +9,10 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+const retiredBoardFile = "puzzle.jpg"
+
 // The retired game stored only its most recent board. Older resets left
-// copies behind, so also check the bot's own image posts once per migration.
+// copies behind, so also check the bot's board attachments once per migration.
 func (m *Module) HydrateServiceDiscordSession(s *discordgo.Session) error {
 	m.session = s
 	go func() {
@@ -47,7 +49,7 @@ func retiredBoard(msg *discordgo.Message, botID string) bool {
 		return false
 	}
 	return len(msg.Embeds) == 1 && msg.Embeds[0] != nil && msg.Embeds[0].Title == "🧩 Community Slide Puzzle" &&
-		len(msg.Attachments) == 1 && msg.Attachments[0] != nil && msg.Attachments[0].Filename == "puzzle.jpg"
+		len(msg.Attachments) == 1 && msg.Attachments[0] != nil && msg.Attachments[0].Filename == retiredBoardFile
 }
 
 func (m *Module) removeBoards(s *discordgo.Session, guild, channel, id string) error {
@@ -84,7 +86,9 @@ func (m *Module) removeBoards(s *discordgo.Session, guild, channel, id string) e
 		}
 	}
 	fetcher := pageFetcher{search: discordSearch(s), sleep: sleepCtx}
-	result, err := fetcher.collect(ctx, guild, searchParams{AuthorID: bot, Has: "image"}, 1, 0, func(msgs []*discordgo.Message, _ []*discordgo.Channel) []*discordgo.Message {
+	// Searching every image can exhaust the deadline or Discord's offset limit before reaching a board.
+	params := searchParams{AuthorID: bot, Filename: retiredBoardFile}
+	result, err := fetcher.collect(ctx, guild, params, 1, 0, func(msgs []*discordgo.Message, _ []*discordgo.Channel) []*discordgo.Message {
 		var boards []*discordgo.Message
 		for _, msg := range msgs {
 			if msg.ID != id && retiredBoard(msg, bot) {

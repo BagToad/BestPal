@@ -71,6 +71,7 @@ func TestOpenRoundHidesCountsAndCorrectAnswers(t *testing.T) {
 		ID:        42,
 		GameID:    &gid,
 		GameName:  "Pokemon Trivia",
+		TeamMode:  true,
 		Question:  "Best starter?",
 		PhotoURL:  "https://example.com/q.png",
 		EndsAt:    &ends,
@@ -89,6 +90,12 @@ func TestOpenRoundHidesCountsAndCorrectAnswers(t *testing.T) {
 		t.Fatalf("expected game title label on open round embed author, got %+v", embeds[0].Author)
 	}
 	mainDesc := embeds[0].Description
+	if embeds[0].Title != "" || embeds[0].Author.Name != "🧠 Pokemon Trivia" || strings.Contains(mainDesc, "**Game:**") {
+		t.Fatalf("the game name should appear once with the brain emoji, got %+v", embeds[0])
+	}
+	if !strings.Contains(embeds[0].Footer.Text, "most-voted answer") || !strings.Contains(embeds[0].Footer.Text, "Ties are randomly resolved") {
+		t.Fatalf("team questions must explain collective voting and tie-breaks")
+	}
 	if !strings.Contains(mainDesc, "7 people have voted") {
 		t.Fatalf("expected total voter count in open embed, got:\n%s", mainDesc)
 	}
@@ -259,11 +266,17 @@ func TestDraftValidation(t *testing.T) {
 	d.OptionCount = 2
 	d.Options[0] = optionDraft{Label: "Paris", IsCorrect: true}
 	d.Options[1] = optionDraft{Label: "Lyon", IsCorrect: false}
+	d.ActiveGame = &database.TriviaGame{ID: 1, Name: "Geography", Status: database.TriviaGameStatusActive}
 	if msg := d.validateForPost(); msg != "" {
 		t.Fatalf("expected valid draft, got error: %s", msg)
 	}
+	d.ActiveGame.Name = ""
+	if msg := d.validateForPost(); msg == "" {
+		t.Fatal("expected an unnamed active game to be rejected")
+	}
 
 	d.TeamMode = true
+	d.ActiveGame = nil
 	if msg := d.validateForPost(); msg == "" {
 		t.Fatal("expected team mode without active game to fail validation")
 	}

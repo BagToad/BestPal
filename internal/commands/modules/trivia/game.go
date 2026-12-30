@@ -471,20 +471,20 @@ func (m *Module) leaderboardEmbeds(gameID int64) (*database.TriviaGame, []*disco
 }
 
 func (m *Module) showLeaderboard(s *discordgo.Session, i *discordgo.InteractionCreate, game *database.TriviaGame, page int, post bool) {
+	if !m.deferEphemeral(s, i) {
+		return
+	}
 	game, embeds, err := m.leaderboardEmbeds(game.ID)
 	if err != nil {
 		if errors.Is(err, database.ErrTriviaGameEnded) {
-			m.respondEphemeral(s, i, "🏁 This trivia game has ended.")
+			m.editEphemeral(s, i, "🏁 This trivia game has ended.")
 		} else {
-			m.respondEphemeral(s, i, "❌ Could not load the leaderboard.")
+			m.editEphemeral(s, i, "❌ Could not load the leaderboard.")
 			m.logError("Load trivia leaderboard", err)
 		}
 		return
 	}
 	if post {
-		if !m.deferEphemeral(s, i) {
-			return
-		}
 		content := "Leaderboard posted."
 		for _, embed := range embeds {
 			if _, err := s.ChannelMessageSendComplex(game.ChannelID, &discordgo.MessageSend{
@@ -513,12 +513,12 @@ func (m *Module) showLeaderboard(s *discordgo.Session, i *discordgo.InteractionC
 			})
 		}
 	}
-	m.logError("Show trivia leaderboard", s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Embeds: []*discordgo.MessageEmbed{embeds[page]}, Flags: discordgo.MessageFlagsEphemeral,
-			Components:      []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}},
-			AllowedMentions: &discordgo.MessageAllowedMentions{},
-		},
-	}))
+	content := ""
+	preview := []*discordgo.MessageEmbed{embeds[page]}
+	components := []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}}
+	_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+		Content: &content, Embeds: &preview, Components: &components,
+		AllowedMentions: &discordgo.MessageAllowedMentions{},
+	})
+	m.logError("Show trivia leaderboard", err)
 }

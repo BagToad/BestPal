@@ -53,11 +53,19 @@ func (m *Module) postNextQueuedRound(s *discordgo.Session, gameID int64) (*datab
 		ends := postedAt.Add(time.Duration(round.DurationSeconds) * time.Second)
 		round.EndsAt = &ends
 	}
+	recipients := round.NotificationUserIDs
+	if len(recipients) > database.MaxTriviaPlayers {
+		recipients = recipients[:database.MaxTriviaPlayers]
+	}
+	content := questionMentionContent(recipients)
+	if len(recipients) < len(round.NotificationUserIDs) {
+		content += fmt.Sprintf("\n\nThis older game has %d saved players. Player pings on this post are limited to %d.", len(round.NotificationUserIDs), database.MaxTriviaPlayers)
+	}
 	msg, err := sendTriviaMessage(s, round.ChannelID, &discordgo.MessageSend{
-		Content:         questionMentionContent(round.NotificationUserIDs),
+		Content:         content,
 		Embeds:          renderOpenRoundEmbeds(round, 0),
 		Components:      renderOpenRoundComponents(round),
-		AllowedMentions: &discordgo.MessageAllowedMentions{Users: round.NotificationUserIDs},
+		AllowedMentions: &discordgo.MessageAllowedMentions{Users: recipients},
 	}, fmt.Sprintf("tq-%x", round.ID))
 	if err != nil {
 		var restErr *discordgo.RESTError

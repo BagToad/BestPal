@@ -89,6 +89,8 @@ environment (see `config.example.yaml`).
 Run `/trivia` to choose an active game or open a named individual or team
 lobby. Each game keeps its own players, points and question queue.
 Games accept up to 50 players, including players added by the host.
+Older games keep their saved rosters and scores. If an older roster is larger,
+question posts mention at most 50 players and display a notice.
 Posting another question while one is open queues it. Queued questions
 post in order after the previous results, even after a bot restart.
 Their timers start when they post. Durations include 12 hours.

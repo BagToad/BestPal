@@ -57,6 +57,7 @@ type triviaTestHTTP struct {
 	rejectedAssets  int
 	failEndPage     bool
 	endPageAttempts int
+	acknowledgments chan discordgo.InteractionResponseType
 }
 
 func (h *triviaTestHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -87,6 +88,8 @@ func (h *triviaTestHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 			h.endPageAttempts++
 		}
 		switch {
+		case utf8.RuneCountInString(payload.Content) > 2000:
+			status, body = 400, `{"code":50035,"message":"Message content exceeds 2000 characters"}`
 		case h.failQuestion && strings.HasPrefix(payload.Nonce, "tq-"):
 			h.failQuestion = false
 			status, body = 403, `{"code":50013,"message":"Missing permissions"}`
@@ -110,6 +113,18 @@ func (h *triviaTestHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 			status, body = 403, `{"code":50013,"message":"Missing permissions"}`
 		}
 	case strings.Contains(r.URL.Path, "/interactions/") && r.Method == http.MethodPost:
+		if h.acknowledgments != nil {
+			var acknowledgment struct {
+				Type discordgo.InteractionResponseType `json:"type"`
+			}
+			if err := json.Unmarshal(raw, &acknowledgment); err != nil {
+				return nil, err
+			}
+			select {
+			case h.acknowledgments <- acknowledgment.Type:
+			default:
+			}
+		}
 		body = "{}"
 	case r.Method == http.MethodPatch:
 	case r.Method == http.MethodDelete:
@@ -171,6 +186,22 @@ func (h *triviaTestHTTP) reply(t *testing.T) triviaTestPayload {
 	}
 	t.Fatal("no interaction response")
 	return triviaTestPayload{}
+}
+
+func (h *triviaTestHTTP) acknowledgment(t *testing.T) (discordgo.InteractionResponseType, triviaTestPayload) {
+	t.Helper()
+	for idx := len(h.requests) - 1; idx >= 0; idx-- {
+		if strings.Contains(h.requests[idx].path, "/interactions/") {
+			var envelope struct {
+				Type discordgo.InteractionResponseType `json:"type"`
+				Data triviaTestPayload                 `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(h.requests[idx].body), &envelope))
+			return envelope.Type, envelope.Data
+		}
+	}
+	t.Fatal("no interaction acknowledgement")
+	return 0, triviaTestPayload{}
 }
 
 func testTriviaDraft(m *Module, game *database.TriviaGame, question string) *triviaDraft {
@@ -456,7 +487,9 @@ func TestTriviaHostLeaderboardPreviewAndPost(t *testing.T) {
 	require.Contains(t, h.reply(t).Components[0].Components[0].CustomID, "leaderboardpick")
 	m.HandleComponent(s, triviaComponent("3", "trivia:game:leaderboardpick:", strconv.FormatInt(game.ID, 10)))
 	reply := h.reply(t)
-	require.Equal(t, discordgo.MessageFlagsEphemeral, reply.Flags)
+	ackType, ack := h.acknowledgment(t)
+	require.Equal(t, discordgo.InteractionResponseDeferredChannelMessageWithSource, ackType)
+	require.Equal(t, discordgo.MessageFlagsEphemeral, ack.Flags)
 	require.Contains(t, reply.Embeds[0].Description, "<@4>: **1** pts")
 	postID := reply.Components[0].Components[0].CustomID
 	m.HandleComponent(s, triviaComponent("8", postID))

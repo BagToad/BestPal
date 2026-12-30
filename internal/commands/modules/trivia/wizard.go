@@ -740,7 +740,10 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		return
 	}
 
-	d.mu.Lock()
+	if !d.mu.TryLock() {
+		m.respondEphemeral(s, i, "A setup action is still running. Please try again.")
+		return
+	}
 	defer d.mu.Unlock()
 	if d.done {
 		m.respondEphemeral(s, i, "This trivia setup is already finished.")
@@ -838,6 +841,9 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 				d.ActiveGame = nil
 				d.GameName = d.Title
 			} else if gid, err := strconv.ParseInt(vals[0], 10, 64); err == nil {
+				if !m.deferWizard(s, i, d) {
+					return
+				}
 				game, err := m.db.GetTriviaGame(gid)
 				if err != nil || game.Status != database.TriviaGameStatusActive || game.CreatorID != d.CreatorID || game.ChannelID != d.ChannelID || game.GuildID != d.GuildID {
 					d.Notice = "❌ That game is no longer available."

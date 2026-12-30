@@ -121,6 +121,8 @@ Hosts can view points privately and choose **Post Leaderboard** to share them.
 Game lobbies and open questions are pinned automatically. The bot needs
 **Pin Messages** to pin and unpin them. Ending a question unpins it.
 Ending a game closes its current question, cancels its queue and unpins its lobby.
+Deleted lobby messages stop being refreshed. Deleting an open question cancels
+that round without awarding points or deleting its saved votes, so the queue can continue.
 
 ## Lilly's Pad
 

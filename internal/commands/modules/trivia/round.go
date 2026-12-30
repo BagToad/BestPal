@@ -310,6 +310,8 @@ func renderHostTrackerEmbed(res *database.TriviaRoundResults) *discordgo.Message
 	hdr.WriteString(fmt.Sprintf("**Question:** %s\n", round.Question))
 	if round.Status == database.TriviaRoundStatusOpen {
 		hdr.WriteString(fmt.Sprintf("**Status:** Open • **Total Voters:** %d\n\n", res.TotalVoters))
+	} else if round.Status == database.TriviaRoundStatusCancelled {
+		hdr.WriteString(fmt.Sprintf("**Status:** Cancelled • **Total Voters:** %d\n\n", res.TotalVoters))
 	} else {
 		hdr.WriteString(fmt.Sprintf("**Status:** Closed • **Final Voters:** %d • **Correct:** %d\n\n", res.TotalVoters, len(res.CorrectUserIDs)))
 	}
@@ -349,7 +351,10 @@ func renderHostTrackerEmbed(res *database.TriviaRoundResults) *discordgo.Message
 	title := "👁️ Host Live Votes"
 	footer := "Only visible to you • Auto-updates as people vote (click Refresh if inactive >15m)"
 	color := utils.Colors.Info()
-	if round.Status != database.TriviaRoundStatusOpen {
+	if round.Status == database.TriviaRoundStatusCancelled {
+		title = "Trivia Question Cancelled"
+		footer = "Question cancelled. Saved votes were not scored."
+	} else if round.Status != database.TriviaRoundStatusOpen {
 		title = "🏁 Host Vote Summary (Ended)"
 		footer = "Round closed"
 		color = utils.Colors.Ok()
@@ -626,7 +631,9 @@ func (m *Module) recordAndAckVote(s *discordgo.Session, i *discordgo.Interaction
 
 	latest, err := m.db.GetTriviaRound(roundID)
 	if err == nil && latest.Status == database.TriviaRoundStatusOpen && latest.MessageID != "" {
-		m.logError("Refresh trivia question votes", m.refreshOpenRoundMessage(s, latest))
+		if err := m.refreshOpenRoundMessage(s, latest); !errors.Is(err, errTriviaMessageRetired) {
+			m.logError("Refresh trivia question votes", err)
+		}
 		m.refreshHostTracker(s, roundID, nil)
 	}
 }

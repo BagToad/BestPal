@@ -58,6 +58,7 @@ type triviaTestHTTP struct {
 	failEndPage     bool
 	endPageAttempts int
 	acknowledgments chan discordgo.InteractionResponseType
+	missingMessages map[string]bool
 }
 
 func (h *triviaTestHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -74,6 +75,8 @@ func (h *triviaTestHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 	h.requests = append(h.requests, triviaTestRequest{r.Method, r.URL.Path, string(raw)})
 	status, body := 200, `{"id":"reply"}`
 	switch {
+	case h.missingMessages[r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]]:
+		status, body = 404, `{"code":10008,"message":"Unknown Message"}`
 	case (h.invalidEmoji != "" && strings.Contains(string(raw), `"id":"`+h.invalidEmoji+`"`)) ||
 		(h.invalidImage != "" && strings.Contains(string(raw), `"url":"`+h.invalidImage+`"`)):
 		h.rejectedAssets++

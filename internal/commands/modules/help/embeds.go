@@ -64,7 +64,7 @@ func helpCommandsEmbed() *discordgo.MessageEmbed {
 			},
 			{
 				Name:   "/trivia",
-				Value:  "Start an interactive trivia round (individual or team game)\n• Locked-in hidden votes until the timer expires or the host/mod clicks End Round\n• Supports custom emojis/pics per option, multi-select, and per-host team games\n• Use `/trivia-end` to finish your active team game and clear teams",
+				Value:  "Create or choose a named individual or team game (up to 50 players)\n• Post a question or queue it behind the current question; answers lock in until results are revealed\n• Team answers use the most-voted ballot, with random tie-breaks\n• Use `/trivia-queue` to review or edit queued questions\n• Use `/trivia-leaderboard` to view or post points and `/trivia-end` to choose a game to finish",
 				Inline: false,
 			},
 			{

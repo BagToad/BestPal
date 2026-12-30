@@ -1,6 +1,7 @@
 package trivia
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -53,7 +54,7 @@ type Module struct {
 	gameLocks  map[int64]*sync.Mutex
 }
 
-// Service implements types.ModuleService to periodically close expired rounds.
+// Service closes expired rounds and retries queued questions and Discord updates.
 type Service struct {
 	types.BaseService
 	module *Module
@@ -123,7 +124,7 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "title",
-					Description: "Optional game / category title (e.g. Pokemon Trivia)",
+					Description: "Name for a new trivia game (or choose an active game in setup)",
 					Required:    false,
 					MaxLength:   60,
 				},
@@ -156,33 +157,41 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 	cmds["trivia-end"] = &types.Command{
 		ApplicationCommand: &discordgo.ApplicationCommand{
 			Name:        "trivia-end",
-			Description: "End an active team trivia game in this channel and clear teams",
+			Description: "Choose an active trivia game to end",
 			Contexts:    &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
 			Options: []*discordgo.ApplicationCommandOption{
 				{
-					Type:        discordgo.ApplicationCommandOptionString,
-					Name:        "game",
-					Description: "Name of the team trivia game to end (optional)",
-					Required:    false,
-				},
-				{
 					Type:        discordgo.ApplicationCommandOptionUser,
 					Name:        "host",
-					Description: "(Moderators) End another host's active team trivia game in this channel",
+					Description: "(Moderators) Choose another host's trivia game",
 					Required:    false,
 				},
 			},
 		},
 		HandlerFunc: m.handleTriviaEndCommand,
 	}
+	cmds["trivia-leaderboard"] = &types.Command{
+		ApplicationCommand: &discordgo.ApplicationCommand{
+			Name: "trivia-leaderboard", Description: "View or post the points leaderboard for an active trivia game",
+			Contexts: &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
+		},
+		HandlerFunc: m.handleTriviaLeaderboardCommand,
+	}
+	cmds["trivia-queue"] = &types.Command{
+		ApplicationCommand: &discordgo.ApplicationCommand{
+			Name: "trivia-queue", Description: "Review, edit, or cancel queued trivia questions",
+			Contexts: &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
+		},
+		HandlerFunc: m.handleTriviaQueueCommand,
+	}
 }
 
-// Service returns the background service for closing expired trivia rounds.
+// Service returns the background service for trivia game delivery and timers.
 func (m *Module) Service() types.ModuleService {
 	return m.service
 }
 
-// ScheduledFuncs checks for expired open trivia rounds every 15 seconds.
+// ScheduledFuncs checks trivia timers and pending delivery every 15 seconds.
 func (s *Service) ScheduledFuncs() map[string]func() error {
 	return map[string]func() error{
 		"@every 15s": s.sweepExpiredRounds,
@@ -193,12 +202,14 @@ func (s *Service) sweepExpiredRounds() error {
 	if s.module == nil || s.module.db == nil || s.Session == nil {
 		return nil
 	}
+	var failures []error
 	ids, err := s.module.db.ListExpiredTriviaRoundIDs(s.module.now())
 	if err != nil {
 		return fmt.Errorf("list expired trivia rounds: %w", err)
 	}
 	for _, id := range ids {
-		if err := s.module.finalizeRound(s.Session, id); err != nil {
+		if err := s.module.finalizeRound(s.Session, id); err != nil && !errors.Is(err, database.ErrTriviaRoundClosed) {
+			failures = append(failures, err)
 			if s.module.config != nil && s.module.config.Logger != nil {
 				s.module.config.Logger.Errorf("Failed to finalize expired trivia round %d: %v", id, err)
 			}
@@ -210,6 +221,7 @@ func (s *Service) sweepExpiredRounds() error {
 	}
 	for _, id := range pendingIDs {
 		if err := s.module.retryPendingRoundDelivery(s.Session, id); err != nil {
+			failures = append(failures, err)
 			if s.module.config != nil && s.module.config.Logger != nil {
 				s.module.config.Logger.Errorf("Failed to retry trivia round %d announcement: %v", id, err)
 			}
@@ -221,12 +233,13 @@ func (s *Service) sweepExpiredRounds() error {
 	}
 	for _, gid := range pendingGameIDs {
 		if err := s.module.retryPendingGameEndDelivery(s.Session, gid); err != nil {
+			failures = append(failures, err)
 			if s.module.config != nil && s.module.config.Logger != nil {
 				s.module.config.Logger.Errorf("Failed to retry ended trivia game %d announcement: %v", gid, err)
 			}
 		}
 	}
-	return nil
+	return errors.Join(append(failures, s.module.sweepQueuedRounds(s.Session), s.module.sweepTriviaPins(s.Session))...)
 }
 
 // HandleComponent routes trivia:* button and select-menu interactions.
@@ -249,8 +262,18 @@ func (m *Module) HandleComponent(s *discordgo.Session, i *discordgo.InteractionC
 		m.handleJoinTeamButton(s, i)
 	case strings.HasPrefix(cid, "trivia:game:end:"):
 		m.handleEndGameButton(s, i)
-	case cid == "trivia:game:endpick":
+	case strings.HasPrefix(cid, "trivia:game:endpick"):
 		m.handleEndGamePick(s, i)
+	case strings.HasPrefix(cid, "trivia:game:leaderboardpick"):
+		if game := m.pickGame(s, i, "leaderboard"); game != nil {
+			m.showLeaderboard(s, i, game, 0, false)
+		}
+	case strings.HasPrefix(cid, "trivia:game:queuepick"):
+		if game := m.pickGame(s, i, "queue"); game != nil {
+			m.showQuestionQueue(s, i, game.ID, 0)
+		}
+	case strings.HasPrefix(cid, "trivia:game:"):
+		m.handleGameControl(s, i)
 	default:
 		m.respondEphemeral(s, i, "❌ Unknown trivia interaction.")
 	}
@@ -267,13 +290,29 @@ func (m *Module) HandleModalSubmit(s *discordgo.Session, i *discordgo.Interactio
 }
 
 func (m *Module) respondEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate, msg string) {
-	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+	m.logError("Respond to trivia interaction", s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Content: msg,
 			Flags:   discordgo.MessageFlagsEphemeral,
 		},
-	})
+	}))
+}
+
+func (m *Module) deferEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate) bool {
+	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral},
+	}); err != nil {
+		m.logError("Acknowledge trivia interaction", err)
+		return false
+	}
+	return true
+}
+
+func (m *Module) editEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate, content string) {
+	_, err := s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &content})
+	m.logError("Update trivia interaction", err)
 }
 
 func interactionUserID(i *discordgo.InteractionCreate) string {

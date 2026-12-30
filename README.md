@@ -29,6 +29,10 @@ environment (see `config.example.yaml`).
 | `/candy-leaderboard` | See who has the most candy and souvenirs |
 | `/coinflip` | Flip a coin: 🫃 or 🫄 |
 | `/squad join` / `leave` | Pick your games and join the squad queue, or leave your squad |
+| `/trivia` | Create or choose a named trivia game and post or queue a question |
+| `/trivia-end` | Choose one of your active trivia games to end |
+| `/trivia-leaderboard` | View or post an active game's points leaderboard |
+| `/trivia-queue` | Review, edit, or cancel queued questions |
 
 ### Moderator (Ban Members Permission)
 | Command | Description |
@@ -79,6 +83,44 @@ environment (see `config.example.yaml`).
 |--------|---------|
 | `welcome` | Scheduled member welcome tasks |
 | `say` | Dispatch scheduled anonymous messages |
+
+## Trivia
+
+Run `/trivia` to choose an active game or open a named individual or team
+lobby. Each game keeps its own players, points and question queue.
+Games accept up to 50 players, including players added by the host.
+Older games keep their saved rosters and scores. If an older roster is larger,
+question posts mention at most 50 players and display a notice.
+Posting another question while one is open queues it. Queued questions
+post in order after the previous results, even after a bot restart.
+Their timers start when they post. Durations include 12 hours.
+
+If Discord rejects a question, the host can use **Edit Question** or
+**Cancel Question** in the lobby. Reopening `/trivia` also restores the
+rejected question. Cancelling it lets the queue continue.
+
+Run `/trivia-queue` to choose a game and review its queued questions.
+Select a question to edit its text, images, options, correct answers or timer.
+Saving preserves its queue position. Questions that are already posting
+or open cannot be edited.
+
+Each correct individual answer earns 1 point. Teams submit one collective
+answer: the most common complete ballot among members who voted. A correct
+team answer earns 1 point, regardless of team size. An internal tie picks
+randomly among the tied ballots once. Results identify random tie-breaks.
+
+Players cannot join a team that already has at least 2 more members than
+another team. The host can close enrollment or use **Manage Teams** to add
+or move members, overriding these limits. Votes follow current team
+membership until the question closes.
+
+Joining a team, clicking **Join Game**, or voting in an individual game
+subscribes that player to an @mention on each later question post in that game.
+The mentions and question appear in the same message.
+Hosts can view points privately and choose **Post Leaderboard** to share them.
+Game lobbies and open questions are pinned automatically. The bot needs
+**Pin Messages** to pin and unpin them. Ending a question unpins it.
+Ending a game closes its current question, cancels its queue and unpins its lobby.
 
 ## Lilly's Pad
 

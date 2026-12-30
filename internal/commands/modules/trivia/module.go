@@ -177,6 +177,13 @@ func (m *Module) Register(cmds map[string]*types.Command, deps *types.Dependenci
 		},
 		HandlerFunc: m.handleTriviaLeaderboardCommand,
 	}
+	cmds["trivia-queue"] = &types.Command{
+		ApplicationCommand: &discordgo.ApplicationCommand{
+			Name: "trivia-queue", Description: "Review, edit, or cancel queued trivia questions",
+			Contexts: &[]discordgo.InteractionContextType{discordgo.InteractionContextGuild},
+		},
+		HandlerFunc: m.handleTriviaQueueCommand,
+	}
 }
 
 // Service returns the background service for trivia game delivery and timers.
@@ -260,6 +267,10 @@ func (m *Module) HandleComponent(s *discordgo.Session, i *discordgo.InteractionC
 	case strings.HasPrefix(cid, "trivia:game:leaderboardpick"):
 		if game := m.pickGame(s, i, "leaderboard"); game != nil {
 			m.showLeaderboard(s, i, game, 0, false)
+		}
+	case strings.HasPrefix(cid, "trivia:game:queuepick"):
+		if game := m.pickGame(s, i, "queue"); game != nil {
+			m.showQuestionQueue(s, i, game.ID, 0)
 		}
 	case strings.HasPrefix(cid, "trivia:game:"):
 		m.handleGameControl(s, i)

@@ -54,9 +54,10 @@ func (m *Module) postNextQueuedRound(s *discordgo.Session, gameID int64) (*datab
 		round.EndsAt = &ends
 	}
 	msg, err := sendTriviaMessage(s, round.ChannelID, &discordgo.MessageSend{
+		Content:         questionMentionContent(round.NotificationUserIDs),
 		Embeds:          renderOpenRoundEmbeds(round, 0),
 		Components:      renderOpenRoundComponents(round),
-		AllowedMentions: &discordgo.MessageAllowedMentions{},
+		AllowedMentions: &discordgo.MessageAllowedMentions{Users: round.NotificationUserIDs},
 	}, fmt.Sprintf("tq-%x", round.ID))
 	if err != nil {
 		var restErr *discordgo.RESTError
@@ -89,97 +90,40 @@ func (m *Module) postNextQueuedRound(s *discordgo.Session, gameID int64) (*datab
 	}
 	rmu := m.roundMutex(round.ID)
 	rmu.Lock()
-	err = m.notifyRoundPlayers(s, round)
+	err = m.finishRoundPosting(s, round)
 	rmu.Unlock()
 	return round, err
 }
 
-func buildQuestionNotifications(round *database.TriviaRound) []*discordgo.MessageSend {
-	if len(round.NotificationUserIDs) == 0 {
-		return nil
+func questionMentionContent(userIDs []string) string {
+	mentions := make([]string, 0, len(userIDs))
+	for _, id := range userIDs {
+		mentions = append(mentions, "<@"+id+">")
 	}
-	link := fmt.Sprintf("https://discord.com/channels/%s/%s/%s", round.GuildID, round.ChannelID, round.MessageID)
-	prefix := fmt.Sprintf("🧠 **%s**: [Next question](%s)\n", truncate(roundGameLabel(round), 100), link)
-	var messages []*discordgo.MessageSend
-	for idx := 0; idx < len(round.NotificationUserIDs); {
-		var content strings.Builder
-		content.WriteString(prefix)
-		var users []string
-		for idx < len(round.NotificationUserIDs) && len(users) < maxAllowedMentionUsers {
-			uid := round.NotificationUserIDs[idx]
-			mention := "<@" + uid + "> "
-			if content.Len()+len(mention) > maxDiscordMessageLen {
-				break
-			}
-			content.WriteString(mention)
-			users = append(users, uid)
-			idx++
-		}
-		messages = append(messages, &discordgo.MessageSend{
-			Content:         strings.TrimSpace(content.String()),
-			AllowedMentions: &discordgo.MessageAllowedMentions{Users: users},
-		})
-	}
-	return messages
+	return strings.Join(mentions, " ")
 }
 
-func (m *Module) notifyRoundPlayers(s *discordgo.Session, round *database.TriviaRound) error {
+func (m *Module) finishRoundPosting(s *discordgo.Session, round *database.TriviaRound) error {
 	if round.NotificationSentChunks < 0 || round.Status != database.TriviaRoundStatusOpen || round.MessageID == "" {
 		return nil
 	}
-	if round.NotificationSentChunks == 0 && round.EndsAt != nil {
+	if round.EndsAt != nil {
 		if err := m.refreshOpenRoundMessage(s, round); err != nil {
 			return fmt.Errorf("show trivia deadline after posting: %w", err)
 		}
 	}
-	payload := round.NotificationPayload
-	if payload == "" {
-		messages := buildQuestionNotifications(round)
-		chunks := make([]triviaAnnouncementChunk, 0, len(messages))
-		for _, message := range messages {
-			chunks = append(chunks, triviaAnnouncementChunk{Content: message.Content, Users: message.AllowedMentions.Users})
-		}
-		raw, err := json.Marshal(chunks)
-		if err != nil {
-			return err
-		}
-		payload, err = m.db.EnsureTriviaNotificationPayload(round.ID, string(raw))
-		if err != nil {
-			return fmt.Errorf("save trivia notification payload: %w", err)
-		}
-	}
-	var chunks []triviaAnnouncementChunk
-	if err := json.Unmarshal([]byte(payload), &chunks); err != nil {
-		return fmt.Errorf("decode trivia notification payload: %w", err)
-	}
-	round.NotificationPayload = payload
-	if round.NotificationSentChunks > len(chunks) {
-		return errors.New("trivia notification progress exceeds its saved payload")
-	}
-	for idx := round.NotificationSentChunks; idx < len(chunks); idx++ {
-		message := &discordgo.MessageSend{
-			Content: chunks[idx].Content, AllowedMentions: &discordgo.MessageAllowedMentions{Users: chunks[idx].Users},
-		}
-		if _, err := sendTriviaMessage(s, round.ChannelID, message, fmt.Sprintf("tn-%x-%x", round.ID, idx)); err != nil {
-			return fmt.Errorf("notify trivia players: %w", err)
-		}
-		if err := m.db.SaveTriviaNotificationProgress(round.ID, idx+1); err != nil {
-			return err
-		}
-		round.NotificationSentChunks = idx + 1
-	}
-	if err := m.db.SaveTriviaNotificationProgress(round.ID, -1); err != nil {
+	if err := m.db.MarkTriviaRoundDeliveryComplete(round.ID); err != nil {
 		return err
 	}
 	round.NotificationSentChunks = -1
 	return nil
 }
 
-func (m *Module) cancelFailedQuestion(s *discordgo.Session, gameID, roundID int64) error {
+func (m *Module) cancelSavedQuestion(s *discordgo.Session, gameID, roundID int64) error {
 	gmu := m.gameMutex(gameID)
 	gmu.Lock()
 	defer gmu.Unlock()
-	if err := m.db.CancelFailedTriviaRound(gameID, roundID); err != nil {
+	if err := m.db.CancelQueuedTriviaRound(gameID, roundID); err != nil {
 		return err
 	}
 	m.logError("Refresh cancelled trivia question", m.refreshGameLobby(s, &database.TriviaGame{ID: gameID}))
@@ -254,7 +198,7 @@ func (m *Module) sweepQueuedRounds(s *discordgo.Session) error {
 			failures = append(failures, err)
 		}
 	}
-	roundIDs, err := m.db.ListUnnotifiedTriviaRoundIDs()
+	roundIDs, err := m.db.ListPendingTriviaRoundDeliveryIDs()
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
@@ -263,7 +207,7 @@ func (m *Module) sweepQueuedRounds(s *discordgo.Session) error {
 		mu.Lock()
 		round, err := m.db.GetTriviaRound(id)
 		if err == nil {
-			err = m.notifyRoundPlayers(s, round)
+			err = m.finishRoundPosting(s, round)
 		}
 		mu.Unlock()
 		if err != nil {

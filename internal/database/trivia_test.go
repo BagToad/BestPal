@@ -575,7 +575,7 @@ func TestTriviaFailedQuestionRetryPreservesIdentityAndProtectsOpenVotes(t *testi
 	require.NoError(t, db.MarkTriviaRoundFailed(round.ID))
 	candidate := *round
 	candidate.Question = "Corrected"
-	retried, err := db.RetryTriviaRound(&candidate, []TriviaOption{{Label: "C", IsCorrect: true}, {Label: "D"}})
+	retried, err := db.UpdateQueuedTriviaRound(&candidate, []TriviaOption{{Label: "C", IsCorrect: true}, {Label: "D"}})
 	require.NoError(t, err)
 	require.Equal(t, round.ID, retried.ID)
 	require.NotEqual(t, round.Options[0].ID, retried.Options[0].ID)
@@ -585,9 +585,9 @@ func TestTriviaFailedQuestionRetryPreservesIdentityAndProtectsOpenVotes(t *testi
 	require.NoError(t, err)
 	_, err = db.RecordTriviaVote(round.ID, "player", []int64{retried.Options[0].ID}, true)
 	require.NoError(t, err)
-	_, err = db.RetryTriviaRound(&candidate, round.Options)
+	_, err = db.UpdateQueuedTriviaRound(&candidate, round.Options)
 	require.ErrorIs(t, err, ErrTriviaRoundClosed)
-	require.ErrorIs(t, db.CancelFailedTriviaRound(game.ID, round.ID), ErrTriviaRoundClosed)
+	require.ErrorIs(t, db.CancelQueuedTriviaRound(game.ID, round.ID), ErrTriviaRoundClosed)
 	stored, err := db.GetTriviaRound(round.ID)
 	require.NoError(t, err)
 	require.Equal(t, "Corrected", stored.Question)

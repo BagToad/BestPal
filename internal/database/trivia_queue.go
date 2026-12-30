@@ -56,10 +56,29 @@ func (db *DB) JoinTriviaGame(gameID int64, userID string) error {
 	if teamMode {
 		return ErrTriviaNotOnTeam
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO trivia_game_players (game_id, user_id, joined_at) VALUES (?, ?, ?)`, gameID, userID, time.Now().UTC().Unix()); err != nil {
+	if err := joinTriviaGamePlayerTx(tx, gameID, userID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func joinTriviaGamePlayerTx(tx *sql.Tx, gameID int64, userID string) error {
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM trivia_game_players WHERE game_id = ? AND user_id = ?)`, gameID, userID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM trivia_game_players WHERE game_id = ?`, gameID).Scan(&count); err != nil {
+		return err
+	}
+	if count >= MaxTriviaPlayers {
+		return ErrTriviaGameFull
+	}
+	_, err := tx.Exec(`INSERT INTO trivia_game_players (game_id, user_id, joined_at) VALUES (?, ?, ?)`, gameID, userID, time.Now().UTC().Unix())
+	return err
 }
 
 func (db *DB) GetTriviaPlayers(gameID int64) ([]TriviaPlayer, error) {
@@ -242,7 +261,8 @@ func (db *DB) MarkTriviaRoundFailed(roundID int64) error {
 	return tx.Commit()
 }
 
-func (db *DB) RetryTriviaRound(round *TriviaRound, options []TriviaOption) (*TriviaRound, error) {
+// UpdateQueuedTriviaRound edits an unposted question without changing its queue position.
+func (db *DB) UpdateQueuedTriviaRound(round *TriviaRound, options []TriviaOption) (*TriviaRound, error) {
 	if round.GameID == nil {
 		return nil, ErrTriviaGameNotFound
 	}
@@ -272,7 +292,7 @@ func (db *DB) RetryTriviaRound(round *TriviaRound, options []TriviaOption) (*Tri
 	if strings.TrimSpace(name) == "" {
 		return nil, ErrTriviaGameNameRequired
 	}
-	if status != TriviaRoundStatusFailed {
+	if status != TriviaRoundStatusQueued && status != TriviaRoundStatusFailed {
 		return nil, ErrTriviaRoundClosed
 	}
 	if _, err := tx.Exec(`
@@ -297,14 +317,14 @@ func (db *DB) RetryTriviaRound(round *TriviaRound, options []TriviaOption) (*Tri
 	return db.GetTriviaRound(round.ID)
 }
 
-func (db *DB) CancelFailedTriviaRound(gameID, roundID int64) error {
+func (db *DB) CancelQueuedTriviaRound(gameID, roundID int64) error {
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	result, err := tx.Exec(`UPDATE trivia_rounds SET status = ? WHERE id = ? AND game_id = ? AND status = ?`,
-		TriviaRoundStatusCancelled, roundID, gameID, TriviaRoundStatusFailed)
+	result, err := tx.Exec(`UPDATE trivia_rounds SET status = ? WHERE id = ? AND game_id = ? AND status IN (?, ?)`,
+		TriviaRoundStatusCancelled, roundID, gameID, TriviaRoundStatusQueued, TriviaRoundStatusFailed)
 	if err != nil {
 		return err
 	}
@@ -321,7 +341,28 @@ func (db *DB) CancelFailedTriviaRound(gameID, roundID int64) error {
 	return tx.Commit()
 }
 
-func (db *DB) ListUnnotifiedTriviaRoundIDs() ([]int64, error) {
+// ListQueuedTriviaRounds returns editable questions without loading their answer options.
+func (db *DB) ListQueuedTriviaRounds(gameID int64) ([]TriviaRound, error) {
+	rows, err := db.conn.Query(`
+		SELECT id, question, status, duration_seconds FROM trivia_rounds
+		WHERE game_id = ? AND status IN (?, ?) ORDER BY id
+	`, gameID, TriviaRoundStatusQueued, TriviaRoundStatusFailed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var rounds []TriviaRound
+	for rows.Next() {
+		var round TriviaRound
+		if err := rows.Scan(&round.ID, &round.Question, &round.Status, &round.DurationSeconds); err != nil {
+			return nil, err
+		}
+		rounds = append(rounds, round)
+	}
+	return rounds, rows.Err()
+}
+
+func (db *DB) ListPendingTriviaRoundDeliveryIDs() ([]int64, error) {
 	return db.triviaIDs(`
 		SELECT id FROM trivia_rounds
 		WHERE status = ? AND message_id <> '' AND notification_sent_chunks >= 0
@@ -329,19 +370,10 @@ func (db *DB) ListUnnotifiedTriviaRoundIDs() ([]int64, error) {
 	`, TriviaRoundStatusOpen)
 }
 
-// A negative chunk count means notification delivery is complete.
-func (db *DB) SaveTriviaNotificationProgress(roundID int64, sentChunks int) error {
-	_, err := db.conn.Exec(`UPDATE trivia_rounds SET notification_sent_chunks = ? WHERE id = ?`, sentChunks, roundID)
+// The legacy notification counter also tracks completion of the question's initial update.
+func (db *DB) MarkTriviaRoundDeliveryComplete(roundID int64) error {
+	_, err := db.conn.Exec(`UPDATE trivia_rounds SET notification_sent_chunks = -1 WHERE id = ?`, roundID)
 	return err
-}
-
-func (db *DB) EnsureTriviaNotificationPayload(roundID int64, payload string) (string, error) {
-	if _, err := db.conn.Exec(`UPDATE trivia_rounds SET notification_payload = ? WHERE id = ? AND notification_payload = ''`, payload, roundID); err != nil {
-		return "", err
-	}
-	var saved string
-	err := db.conn.QueryRow(`SELECT notification_payload FROM trivia_rounds WHERE id = ?`, roundID).Scan(&saved)
-	return saved, err
 }
 
 func (db *DB) SaveTriviaGameEndProgress(gameID int64, sentChunks int) error {

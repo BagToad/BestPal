@@ -97,6 +97,7 @@ type triviaDraft struct {
 	PendingTeam      []teamDraft
 	Notice           string
 	SavedRoundID     int64
+	SavedRoundStatus string
 	touched          time.Time
 }
 
@@ -401,7 +402,12 @@ func (m *Module) renderWizardEmbed(d *triviaDraft) *discordgo.MessageEmbed {
 		}
 		dur := durationByKey(d.DurationKey)
 		sb.WriteString(fmt.Sprintf("**Mode:** %s • **Multi-select:** %s\n", modeText, multiText))
-		sb.WriteString(fmt.Sprintf("**Ends:** %s\nQuestions queue automatically if this game already has an open question.\n\n", dur.Label))
+		sb.WriteString(fmt.Sprintf("**Ends:** %s\n", dur.Label))
+		if d.SavedRoundStatus == database.TriviaRoundStatusQueued {
+			sb.WriteString("Saving keeps this question in its current queue position.\n\n")
+		} else {
+			sb.WriteString("Questions queue automatically if this game already has an open question.\n\n")
+		}
 
 		sb.WriteString(fmt.Sprintf("**Options (%d):**\n", d.OptionCount))
 		for idx := 0; idx < d.OptionCount; idx++ {
@@ -575,6 +581,9 @@ func (m *Module) renderWizardComponents(d *triviaDraft) []discordgo.MessageCompo
 		postLabel, cancelLabel := "Post / Queue Question", "Cancel"
 		if d.SavedRoundID != 0 {
 			postLabel, cancelLabel = "Retry Question", "Cancel Question"
+			if d.SavedRoundStatus == database.TriviaRoundStatusQueued {
+				postLabel = "Save Changes"
+			}
 		}
 
 		return []discordgo.MessageComponent{
@@ -751,7 +760,7 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 			if !m.deferWizard(s, i, d) {
 				return
 			}
-			err := m.cancelFailedQuestion(s, d.ActiveGame.ID, d.SavedRoundID)
+			err := m.cancelSavedQuestion(s, d.ActiveGame.ID, d.SavedRoundID)
 			if err != nil && !errors.Is(err, database.ErrTriviaRoundClosed) {
 				d.Notice = "❌ Could not cancel the saved question. Please try again."
 				m.logError("Cancel saved trivia question", err)
@@ -1116,6 +1125,7 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		if !m.deferWizard(s, i, d) {
 			return
 		}
+		editingQueued := d.SavedRoundID != 0 && d.SavedRoundStatus == database.TriviaRoundStatusQueued
 		round, err := m.postTriviaRound(s, d)
 		if err != nil && round == nil {
 			if d.SavedRoundID != 0 && errors.Is(err, database.ErrTriviaRoundClosed) {
@@ -1129,6 +1139,7 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 			if errors.Is(err, database.ErrTriviaGameEnded) || errors.Is(err, database.ErrTriviaGameNotFound) {
 				d.ActiveGame = nil
 				d.SavedRoundID = 0
+				d.SavedRoundStatus = ""
 				d.Page = pageTeams
 				if games, gErr := m.db.ListActiveTriviaGamesByCreator(d.ChannelID, d.CreatorID); gErr == nil {
 					d.ActiveGames = games
@@ -1142,12 +1153,22 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 		}
 		if round.Status == database.TriviaRoundStatusFailed {
 			d.SavedRoundID = round.ID
+			d.SavedRoundStatus = round.Status
 			d.Notice = rejectedQuestionNotice
 			m.logError("Post rejected trivia question", err)
 			m.updateWizardMessage(s, i, d)
 			return
 		}
 		m.dropDraft(d)
+		if editingQueued {
+			m.respondWizard(s, i, d, &discordgo.InteractionResponseData{
+				Content: "Queued question saved.", Embeds: []*discordgo.MessageEmbed{},
+				Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+					discordgo.Button{Label: "View Queue", Style: discordgo.SecondaryButton, CustomID: fmt.Sprintf("trivia:game:queue:%d:0", d.ActiveGame.ID)},
+				}}},
+			})
+			return
+		}
 		if round.Status != database.TriviaRoundStatusOpen {
 			content := fmt.Sprintf("🕓 Question saved in **%s**'s queue. It posts automatically after the earlier questions end.", roundGameLabel(round))
 			if err != nil {

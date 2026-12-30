@@ -64,7 +64,7 @@ func helpCommandsEmbed() *discordgo.MessageEmbed {
 			},
 			{
 				Name:   "/trivia",
-				Value:  "Create or choose a named individual or team game\n• Post a question or queue it behind the current question; answers lock in until results are revealed\n• Team answers use the most-voted ballot, with random tie-breaks\n• Use `/trivia-leaderboard` to view or post points and `/trivia-end` to choose a game to finish",
+				Value:  "Create or choose a named individual or team game (up to 50 players)\n• Post a question or queue it behind the current question; answers lock in until results are revealed\n• Team answers use the most-voted ballot, with random tie-breaks\n• Use `/trivia-queue` to review or edit queued questions\n• Use `/trivia-leaderboard` to view or post points and `/trivia-end` to choose a game to finish",
 				Inline: false,
 			},
 			{

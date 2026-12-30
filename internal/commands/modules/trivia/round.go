@@ -56,7 +56,7 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) (*databas
 	var err error
 	if d.SavedRoundID != 0 {
 		candidate.CreatorID = d.ActiveGame.CreatorID
-		round, err = m.db.RetryTriviaRound(candidate, dbOpts)
+		round, err = m.db.UpdateQueuedTriviaRound(candidate, dbOpts)
 	} else {
 		round, err = m.db.CreateTriviaRound(candidate, dbOpts)
 	}
@@ -64,7 +64,10 @@ func (m *Module) postTriviaRound(s *discordgo.Session, d *triviaDraft) (*databas
 		return nil, err
 	}
 	if d.SavedRoundID != 0 {
-		m.logError("Refresh retried trivia question", m.refreshGameLobby(s, &database.TriviaGame{ID: gameID}))
+		m.logError("Refresh saved trivia question", m.refreshGameLobby(s, &database.TriviaGame{ID: gameID}))
+		if d.SavedRoundStatus == database.TriviaRoundStatusQueued {
+			return round, nil
+		}
 	}
 
 	posted, err := m.postNextQueuedRound(s, gameID)
@@ -590,6 +593,10 @@ func (m *Module) recordAndAckVote(s *discordgo.Session, i *discordgo.Interaction
 		m.respondEphemeral(s, i, "🏁 This trivia round has already ended.")
 		return
 	}
+	if errors.Is(err, database.ErrTriviaGameFull) {
+		m.respondEphemeral(s, i, "❌ This game is full (50 players).")
+		return
+	}
 	if errors.Is(err, database.ErrTriviaNotOnTeam) || errors.Is(err, database.ErrTriviaEnrollmentClosed) {
 		msg := "❌ Team enrollment is closed. Please wait for the next trivia game."
 		if errors.Is(err, database.ErrTriviaNotOnTeam) {
@@ -1007,14 +1014,14 @@ func renderTeamLobbyEmbed(game *database.TriviaGame, teams []database.TriviaTeam
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("**Host:** <@%s>\n", game.CreatorID))
 	if !game.TeamMode {
-		sb.WriteString("Click **Join Game** or answer a question to join. Each correct answer earns **1 point**. Joined players are mentioned here for later questions.\n")
+		sb.WriteString("Click **Join Game** or answer a question to join. Each correct answer earns **1 point**. You'll get an @mention on each new question posted for this game.\n")
 	} else if game.EnrollmentClosed {
 		sb.WriteString("🔒 **Team enrollment is closed.** Please wait for the next game if you haven't joined a team.\n\n")
 	} else {
-		sb.WriteString("Click a team button to join. You can't join a team that already has 2 more players than another team. Joined players are mentioned here for later questions.\n\n")
+		sb.WriteString("Click a team button to join. You can't join a team that already has 2 more players than another team.\n\n")
 	}
 	if game.TeamMode {
-		sb.WriteString("Your team's most-voted answer counts once. Tied answers are randomly resolved. A correct team answer earns **1 point**.\n\n")
+		sb.WriteString("Team members get an @mention on each new question posted for this game.\n\nYour team's most-voted answer counts once. Tied answers are randomly resolved. A correct team answer earns **1 point**.\n\n")
 	}
 	for _, t := range teams {
 		prefix := ""
@@ -1138,6 +1145,10 @@ func (m *Module) handleJoinTeamButton(s *discordgo.Session, i *discordgo.Interac
 		}
 		if errors.Is(err, database.ErrTriviaTeamFull) {
 			m.editEphemeral(s, i, "❌ That team already has at least 2 more players than another team. Choose a smaller team.")
+			return
+		}
+		if errors.Is(err, database.ErrTriviaGameFull) {
+			m.editEphemeral(s, i, "❌ This game is full (50 players).")
 			return
 		}
 		m.editEphemeral(s, i, "❌ Could not join team.")

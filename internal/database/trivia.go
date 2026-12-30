@@ -135,9 +135,12 @@ var (
 	ErrTriviaNotOnTeam        = errors.New("join a team before voting")
 	ErrTriviaTeamNotFound     = errors.New("trivia team not found in this game")
 	ErrTriviaGameHasOpenRound = errors.New("close the game's current question before ending it")
+	ErrTriviaGameFull         = errors.New("trivia games are limited to 50 players")
 )
 
 const (
+	MaxTriviaPlayers = 50
+
 	TriviaRoundStatusOpen      = "open"
 	TriviaRoundStatusClosed    = "closed"
 	TriviaRoundStatusQueued    = "queued"
@@ -624,7 +627,7 @@ func (db *DB) RecordTriviaVote(roundID int64, userID string, optionIDs []int64, 
 				return 0, ErrTriviaNotOnTeam
 			}
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO trivia_game_players (game_id, user_id, joined_at) VALUES (?, ?, ?)`, gameID.Int64, userID, time.Now().UTC().Unix()); err != nil {
+		if err := joinTriviaGamePlayerTx(tx, gameID.Int64, userID); err != nil {
 			return 0, fmt.Errorf("enroll trivia voter: %w", err)
 		}
 	}
@@ -1398,7 +1401,7 @@ func (db *DB) assignTriviaTeam(gameID, teamID int64, userID string, hostOverride
 	`, gameID, teamID, userID, time.Now().UTC().Unix()); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO trivia_game_players (game_id, user_id, joined_at) VALUES (?, ?, ?)`, gameID, userID, time.Now().UTC().Unix()); err != nil {
+	if err := joinTriviaGamePlayerTx(tx, gameID, userID); err != nil {
 		return err
 	}
 	return tx.Commit()

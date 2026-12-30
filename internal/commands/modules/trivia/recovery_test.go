@@ -160,33 +160,34 @@ func TestTriviaStaleLeaderboardEntryPointsRejectEndedGames(t *testing.T) {
 	require.Empty(t, h.messages)
 }
 
-func TestTriviaNotificationRetryKeepsOriginalRecipientsAfterRename(t *testing.T) {
+func TestTriviaQuestionRetryKeepsOriginalRecipientsAfterRename(t *testing.T) {
 	m, s, h := newTriviaInteractionTest(t)
 	game, _, err := m.db.CreateTriviaGame("1", "2", "3", "Q", nil)
 	require.NoError(t, err)
 	var expected []string
-	for idx := range 135 {
+	for idx := range 50 {
 		id := fmt.Sprintf("100000000000000%03d", idx)
 		expected = append(expected, id)
 		require.NoError(t, m.db.JoinTriviaGame(game.ID, id))
 	}
-	h.failNotification = true
+	h.failQuestion = true
 	round, err := m.postTriviaRound(s, testTriviaDraft(m, game, "Question"))
 	require.Error(t, err)
 	require.NotNil(t, round)
 	require.NoError(t, m.db.RenameTriviaGame(game.ID, strings.Repeat("X", 60)))
 	stored, err := m.db.GetTriviaRound(round.ID)
 	require.NoError(t, err)
-	require.Equal(t, 1, stored.NotificationSentChunks)
+	require.Equal(t, expected, stored.NotificationUserIDs)
 	restarted := New(&types.Dependencies{DB: m.db})
-	require.NoError(t, restarted.notifyRoundPlayers(s, stored))
+	require.NoError(t, restarted.sweepQueuedRounds(s))
 	var notified []string
 	for _, message := range h.messages {
-		if strings.HasPrefix(message.Nonce, "tn-") {
+		if strings.HasPrefix(message.Nonce, "tq-") {
 			notified = append(notified, message.AllowedMentions.Users...)
 		}
 	}
 	require.Equal(t, expected, notified)
+	require.Len(t, h.messages, 1)
 }
 
 func TestTriviaGameEndRetriesResumeAtUnsentLeaderboardPage(t *testing.T) {
@@ -194,7 +195,9 @@ func TestTriviaGameEndRetriesResumeAtUnsentLeaderboardPage(t *testing.T) {
 	game, _, err := m.db.CreateTriviaGame("1", "2", "3", "Solo", nil)
 	require.NoError(t, err)
 	for idx := range 235 {
-		require.NoError(t, m.db.JoinTriviaGame(game.ID, fmt.Sprintf("100000000000000%03d", idx)))
+		// Existing games can predate the participant limit.
+		_, err := m.db.SQLDB().Exec(`INSERT INTO trivia_game_players (game_id, user_id, joined_at) VALUES (?, ?, 0)`, game.ID, fmt.Sprintf("100000000000000%03d", idx))
+		require.NoError(t, err)
 	}
 	players, err := m.db.GetTriviaPlayers(game.ID)
 	require.NoError(t, err)

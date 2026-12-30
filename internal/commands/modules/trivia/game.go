@@ -158,7 +158,32 @@ func (m *Module) handleGameControl(s *discordgo.Session, i *discordgo.Interactio
 		return
 	}
 	if action == "questionedit" || action == "questioncancel" {
-		m.handleFailedQuestionControl(s, i, game, action, parts)
+		if len(parts) != 5 {
+			m.respondEphemeral(s, i, "❌ Invalid saved question.")
+			return
+		}
+		roundID, err := strconv.ParseInt(parts[4], 10, 64)
+		if err != nil {
+			m.respondEphemeral(s, i, "❌ Invalid saved question.")
+			return
+		}
+		m.handleSavedQuestionControl(s, i, game, action, roundID)
+		return
+	}
+	if action == "queue" {
+		page := 0
+		if len(parts) > 4 {
+			page, err = strconv.Atoi(parts[4])
+			if err != nil {
+				m.respondEphemeral(s, i, "❌ Invalid queue page.")
+				return
+			}
+		}
+		m.showQuestionQueue(s, i, game.ID, page)
+		return
+	}
+	if action == "queueedit" {
+		m.handleQuestionQueuePick(s, i, game)
 		return
 	}
 	if action == "leaderboard" || action == "leaderboardpost" {
@@ -182,6 +207,10 @@ func (m *Module) handleGameControl(s *discordgo.Session, i *discordgo.Interactio
 		mu.Lock()
 		defer mu.Unlock()
 		if err := m.db.JoinTriviaGame(gameID, interactionUserID(i)); err != nil {
+			if errors.Is(err, database.ErrTriviaGameFull) {
+				m.editEphemeral(s, i, "❌ This game is full (50 players).")
+				return
+			}
 			m.editEphemeral(s, i, "❌ Could not join this game. Team games require joining a team.")
 			m.logError("Join trivia game", err)
 			return
@@ -242,6 +271,10 @@ func (m *Module) handleGameControl(s *discordgo.Session, i *discordgo.Interactio
 		mu.Lock()
 		defer mu.Unlock()
 		if err := m.db.MoveTriviaTeamMember(gameID, teamID, parts[4]); err != nil {
+			if errors.Is(err, database.ErrTriviaGameFull) {
+				m.editEphemeral(s, i, "❌ This game is full (50 players).")
+				return
+			}
 			m.editEphemeral(s, i, "❌ Could not assign that player to the team.")
 			m.logError("Assign trivia player", err)
 			return
@@ -330,6 +363,8 @@ func (m *Module) showGamePicker(s *discordgo.Session, i *discordgo.InteractionCr
 	verb := "view the leaderboard for"
 	if action == "end" {
 		verb = "end"
+	} else if action == "queue" {
+		verb = "review queued questions in"
 	}
 	m.logError("Show trivia game picker", s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: responseType, Data: &discordgo.InteractionResponseData{

@@ -22,6 +22,7 @@ import (
 
 type triviaTestComponent struct {
 	Type       int                          `json:"type"`
+	Label      string                       `json:"label"`
 	CustomID   string                       `json:"custom_id"`
 	Disabled   bool                         `json:"disabled"`
 	Options    []discordgo.SelectMenuOption `json:"options"`
@@ -44,19 +45,18 @@ type triviaTestRequest struct {
 }
 
 type triviaTestHTTP struct {
-	mu               sync.Mutex
-	requests         []triviaTestRequest
-	messages         []triviaTestPayload
-	failQuestion     bool
-	failReveal       bool
-	failPin          bool
-	onQuestion       func()
-	invalidEmoji     string
-	invalidImage     string
-	rejectedAssets   int
-	failNotification bool
-	failEndPage      bool
-	endPageAttempts  int
+	mu              sync.Mutex
+	requests        []triviaTestRequest
+	messages        []triviaTestPayload
+	failQuestion    bool
+	failReveal      bool
+	failPin         bool
+	onQuestion      func()
+	invalidEmoji    string
+	invalidImage    string
+	rejectedAssets  int
+	failEndPage     bool
+	endPageAttempts int
 }
 
 func (h *triviaTestHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -90,9 +90,6 @@ func (h *triviaTestHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 		case h.failQuestion && strings.HasPrefix(payload.Nonce, "tq-"):
 			h.failQuestion = false
 			status, body = 403, `{"code":50013,"message":"Missing permissions"}`
-		case h.failNotification && strings.HasPrefix(payload.Nonce, "tn-") && strings.HasSuffix(payload.Nonce, "-1"):
-			h.failNotification = false
-			status, body = 400, `{"code":50035,"message":"Injected notification failure"}`
 		case h.failEndPage && endPage && h.endPageAttempts == 2:
 			h.failEndPage = false
 			status, body = 400, `{"code":50035,"message":"Injected leaderboard failure"}`
@@ -326,10 +323,12 @@ func TestTriviaQueueNotificationsPinsAndGameEnd(t *testing.T) {
 			require.Contains(t, message.AllowedMentions.Users, "3")
 			hostPings++
 		}
-		if strings.HasPrefix(message.Nonce, "tn-") {
+		require.False(t, strings.HasPrefix(message.Nonce, "tn-"), "question notifications must not use a separate message")
+		if message.Nonce == fmt.Sprintf("tq-%x", second.ID) {
 			notifications++
 			require.Equal(t, []string{"4"}, message.AllowedMentions.Users)
-			require.Contains(t, message.Content, "/"+second.MessageID)
+			require.Equal(t, "<@4>", message.Content)
+			require.Contains(t, message.Embeds[0].Description, "Second")
 		}
 	}
 	require.Equal(t, 2, questionCount)
@@ -474,21 +473,11 @@ func TestTriviaHostLeaderboardPreviewAndPost(t *testing.T) {
 	require.Len(t, h.messages, 1)
 }
 
-func TestTriviaLargeNotificationsLeaderboardsAndGamePickers(t *testing.T) {
-	round := &database.TriviaRound{GameName: "Quiz", GuildID: "1", ChannelID: "2", MessageID: "10"}
+func TestTriviaLegacyLeaderboardsAndGamePickers(t *testing.T) {
 	players := make([]database.TriviaPlayer, 235)
 	for idx := range players {
 		players[idx] = database.TriviaPlayer{UserID: fmt.Sprintf("100000000000000%03d", idx), Score: 235 - idx}
-		round.NotificationUserIDs = append(round.NotificationUserIDs, players[idx].UserID)
 	}
-	var notified []string
-	for _, message := range buildQuestionNotifications(round) {
-		require.LessOrEqual(t, len(message.Content), maxDiscordMessageLen)
-		require.LessOrEqual(t, len(message.AllowedMentions.Users), maxAllowedMentionUsers)
-		require.Empty(t, message.AllowedMentions.Parse)
-		notified = append(notified, message.AllowedMentions.Users...)
-	}
-	require.Equal(t, round.NotificationUserIDs, notified)
 	var leaderboard string
 	embeds := buildLeaderboardEmbeds(&database.TriviaGame{Name: "Quiz"}, nil, players)
 	require.Greater(t, len(embeds), 1)

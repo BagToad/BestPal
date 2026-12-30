@@ -181,6 +181,43 @@ func (m *Module) refreshOpenRoundMessage(s *discordgo.Session, round *database.T
 	return err
 }
 
+func (m *Module) checkOpenRoundMessage(s *discordgo.Session, round *database.TriviaRound) error {
+	if round.Status != database.TriviaRoundStatusOpen || round.MessageID == "" {
+		return nil
+	}
+	_, err := s.ChannelMessage(round.ChannelID, round.MessageID)
+	if isDiscordUnknownMessage(err) {
+		return m.retireMissingTriviaMessage(database.TriviaPin{
+			RoundID: round.ID, ChannelID: round.ChannelID, MessageID: round.MessageID,
+		})
+	}
+	if err != nil {
+		return fmt.Errorf("check open trivia question %d: %w", round.ID, err)
+	}
+	return nil
+}
+
+func (m *Module) sweepOpenRoundMessages(s *discordgo.Session) error {
+	ids, err := m.db.ListPostedOpenTriviaRoundIDs()
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, id := range ids {
+		mu := m.roundMutex(id)
+		mu.Lock()
+		round, err := m.db.GetTriviaRound(id)
+		if err == nil {
+			err = m.checkOpenRoundMessage(s, round)
+		}
+		mu.Unlock()
+		if err != nil && !errors.Is(err, errTriviaMessageRetired) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
 func (m *Module) syncTriviaPin(s *discordgo.Session, pin database.TriviaPin) error {
 	var err error
 	if pin.Pin {

@@ -213,6 +213,10 @@ func (db *DB) ListOpenTriviaRoundIDs(gameID int64) ([]int64, error) {
 	return db.triviaIDs(`SELECT id FROM trivia_rounds WHERE game_id = ? AND status = ? ORDER BY id`, gameID, TriviaRoundStatusOpen)
 }
 
+func (db *DB) ListPostedOpenTriviaRoundIDs() ([]int64, error) {
+	return db.triviaIDs(`SELECT id FROM trivia_rounds WHERE status = ? AND message_id <> '' ORDER BY id`, TriviaRoundStatusOpen)
+}
+
 func (db *DB) ListReadyTriviaGameIDs() ([]int64, error) {
 	return db.triviaIDs(`
 		SELECT g.id FROM trivia_games g

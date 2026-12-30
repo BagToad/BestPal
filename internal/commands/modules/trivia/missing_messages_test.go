@@ -3,6 +3,7 @@ package trivia
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"gamerpal/internal/commands/types"
 	"gamerpal/internal/database"
@@ -39,12 +40,16 @@ func TestTriviaMissingLobbyIsRetiredWithoutRepeatedSchedulerErrors(t *testing.T)
 }
 
 func TestTriviaMissingQuestionCancelsSafelyAndQueueContinues(t *testing.T) {
-	for _, pending := range []string{"pin", "initial update"} {
+	for _, pending := range []string{"pin", "initial update", "fully delivered timed", "fully delivered untimed"} {
 		t.Run(pending, func(t *testing.T) {
 			m, s, h := newTriviaInteractionTest(t)
 			game, _, err := m.db.CreateTriviaGame("1", "2", "3", "Quiz", nil)
 			require.NoError(t, err)
-			first, err := m.postTriviaRound(s, testTriviaDraft(m, game, "First"))
+			draft := testTriviaDraft(m, game, "First")
+			if pending == "fully delivered untimed" {
+				draft.DurationKey = "never"
+			}
+			first, err := m.postTriviaRound(s, draft)
 			require.NoError(t, err)
 			_, err = m.db.RecordTriviaVote(first.ID, "4", []int64{first.Options[0].ID}, true)
 			require.NoError(t, err)
@@ -52,11 +57,19 @@ func TestTriviaMissingQuestionCancelsSafelyAndQueueContinues(t *testing.T) {
 			require.NoError(t, err)
 			beforeMissing := len(h.requests)
 			h.missingMessages = map[string]bool{first.MessageID: true}
-			query := `UPDATE trivia_rounds SET pin_pending = 1 WHERE id = ?`
-			if pending == "initial update" {
-				query = `UPDATE trivia_rounds SET notification_sent_chunks = 0 WHERE id = ?`
+			switch pending {
+			case "pin":
+				_, err = m.db.SQLDB().Exec(`UPDATE trivia_rounds SET pin_pending = 1 WHERE id = ?`, first.ID)
+			case "initial update":
+				_, err = m.db.SQLDB().Exec(`UPDATE trivia_rounds SET notification_sent_chunks = 0 WHERE id = ?`, first.ID)
+			default:
+				pins, lookupErr := m.db.ListPendingTriviaPins()
+				require.NoError(t, lookupErr)
+				require.Empty(t, pins)
+				deliveries, lookupErr := m.db.ListPendingTriviaRoundDeliveryIDs()
+				require.NoError(t, lookupErr)
+				require.Empty(t, deliveries)
 			}
-			_, err = m.db.SQLDB().Exec(query, first.ID)
 			require.NoError(t, err)
 			m.service.Session = s
 			require.NoError(t, m.service.sweepExpiredRounds())
@@ -86,6 +99,70 @@ func TestTriviaMissingQuestionCancelsSafelyAndQueueContinues(t *testing.T) {
 			results, err := m.db.GetTriviaRoundResults(first.ID)
 			require.NoError(t, err)
 			require.Contains(t, renderHostTrackerEmbed(results).Description, "**Status:** Cancelled")
+		})
+	}
+}
+
+func TestTriviaDeletedDeliveredQuestionIsNotScored(t *testing.T) {
+	for _, closeBy := range []string{"expiry", "direct finalization"} {
+		t.Run(closeBy, func(t *testing.T) {
+			m, s, h := newTriviaInteractionTest(t)
+			game, _, err := m.db.CreateTriviaGame("1", "2", "3", "Quiz", nil)
+			require.NoError(t, err)
+			round, err := m.postTriviaRound(s, testTriviaDraft(m, game, "Deleted"))
+			require.NoError(t, err)
+			require.Equal(t, -1, round.NotificationSentChunks)
+			_, err = m.db.RecordTriviaVote(round.ID, "4", []int64{round.Options[0].ID}, true)
+			require.NoError(t, err)
+			h.missingMessages = map[string]bool{round.MessageID: true}
+			if closeBy == "expiry" {
+				_, err = m.db.SQLDB().Exec(`UPDATE trivia_rounds SET ends_at = ? WHERE id = ?`, m.now().Add(-time.Second).Unix(), round.ID)
+				require.NoError(t, err)
+				m.service.Session = s
+				require.NoError(t, m.service.sweepExpiredRounds())
+			} else {
+				require.NoError(t, m.finalizeRound(s, round.ID))
+			}
+			stored, err := m.db.GetTriviaRound(round.ID)
+			require.NoError(t, err)
+			require.Equal(t, database.TriviaRoundStatusCancelled, stored.Status)
+			require.Empty(t, stored.MessageID)
+			players, err := m.db.GetTriviaPlayers(game.ID)
+			require.NoError(t, err)
+			require.Equal(t, []database.TriviaPlayer{{UserID: "4", Score: 0}}, players)
+			require.Len(t, h.messages, 1, "deleted questions must not post scored reveals")
+		})
+	}
+}
+
+func TestTriviaQuestionReadFailureDoesNotScore(t *testing.T) {
+	for _, action := range []string{"sweep", "finalize"} {
+		t.Run(action, func(t *testing.T) {
+			m, s, h := newTriviaInteractionTest(t)
+			game, _, err := m.db.CreateTriviaGame("1", "2", "3", "Quiz", nil)
+			require.NoError(t, err)
+			round, err := m.postTriviaRound(s, testTriviaDraft(m, game, "Question"))
+			require.NoError(t, err)
+			_, err = m.db.RecordTriviaVote(round.ID, "4", []int64{round.Options[0].ID}, true)
+			require.NoError(t, err)
+			m.service.Session = s
+			h.failRead = true
+			if action == "sweep" {
+				require.Error(t, m.service.sweepExpiredRounds())
+			} else {
+				require.Error(t, m.finalizeRound(s, round.ID))
+			}
+			stored, err := m.db.GetTriviaRound(round.ID)
+			require.NoError(t, err)
+			require.Equal(t, database.TriviaRoundStatusOpen, stored.Status)
+			require.Equal(t, round.MessageID, stored.MessageID)
+			players, err := m.db.GetTriviaPlayers(game.ID)
+			require.NoError(t, err)
+			require.Equal(t, []database.TriviaPlayer{{UserID: "4", Score: 0}}, players)
+			require.NoError(t, m.finalizeRound(s, round.ID), "permission failures must leave the round retryable")
+			players, err = m.db.GetTriviaPlayers(game.ID)
+			require.NoError(t, err)
+			require.Equal(t, []database.TriviaPlayer{{UserID: "4", Score: 1}}, players)
 		})
 	}
 }

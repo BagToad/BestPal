@@ -699,6 +699,20 @@ func (m *Module) finalizeRound(s *discordgo.Session, roundID int64) error {
 	rmu.Lock()
 	defer rmu.Unlock()
 
+	round, err = m.db.GetTriviaRound(roundID)
+	if err != nil {
+		return err
+	}
+	if round.Status != database.TriviaRoundStatusOpen {
+		return database.ErrTriviaRoundClosed
+	}
+	if err := m.checkOpenRoundMessage(s, round); err != nil {
+		if errors.Is(err, errTriviaMessageRetired) {
+			return nil
+		}
+		return err
+	}
+
 	res, err := m.db.CloseTriviaRound(roundID, m.now())
 	if err != nil {
 		return err

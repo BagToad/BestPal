@@ -239,7 +239,11 @@ func (s *Service) sweepExpiredRounds() error {
 			}
 		}
 	}
-	return errors.Join(append(failures, s.module.sweepQueuedRounds(s.Session), s.module.sweepTriviaPins(s.Session))...)
+	return errors.Join(append(failures,
+		s.module.sweepQueuedRounds(s.Session),
+		s.module.sweepTriviaPins(s.Session),
+		s.module.sweepOpenRoundMessages(s.Session),
+	)...)
 }
 
 // HandleComponent routes trivia:* button and select-menu interactions.

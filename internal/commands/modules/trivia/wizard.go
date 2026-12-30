@@ -1149,7 +1149,10 @@ func (m *Module) handleWizardComponent(s *discordgo.Session, i *discordgo.Intera
 				d.Page = pageTeams
 				if games, gErr := m.db.ListActiveTriviaGamesByCreator(d.ChannelID, d.CreatorID); gErr == nil {
 					d.ActiveGames = games
+				} else {
+					m.logError("Load trivia games after lobby recovery", gErr)
 				}
+				d.CreatingNewGame = len(d.ActiveGames) == 0
 				d.Notice = "⚠️ The selected game has ended. Choose another active game or start a new one."
 			} else {
 				d.Notice = fmt.Sprintf("❌ Failed to post trivia round: %v", err)

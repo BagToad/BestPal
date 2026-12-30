@@ -964,7 +964,7 @@ func (m *Module) buildRevealAnnouncementMessages(res *database.TriviaRoundResult
 		if idx == chunkStart {
 			msgs = append(msgs, &discordgo.MessageSend{
 				Content:         truncate(baseText, maxDiscordMessageLen),
-				AllowedMentions: &discordgo.MessageAllowedMentions{},
+				AllowedMentions: &discordgo.MessageAllowedMentions{Users: hostUsers},
 			})
 			continue
 		}

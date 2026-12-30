@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"gamerpal/internal/commands/types"
 	"gamerpal/internal/database"
@@ -246,4 +247,47 @@ func TestTriviaModeratorCanRecoverRejectedQuestion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, database.TriviaRoundStatusOpen, stored.Status)
 	require.Equal(t, "3", stored.CreatorID)
+}
+
+func TestTriviaEndedLobbyRecoveryCanChooseReplacementMode(t *testing.T) {
+	m, s, _ := newTriviaInteractionTest(t)
+	game, _, err := m.db.CreateTriviaGame("1", "2", "3", "Old", []database.TriviaTeam{{Name: "Red"}, {Name: "Blue"}})
+	require.NoError(t, err)
+	d := testTriviaDraft(m, game, "Question")
+	d.CreatingNewGame = false
+	_, err = m.db.EndTriviaGame(game.ID, time.Now())
+	require.NoError(t, err)
+	m.HandleComponent(s, triviaComponent("3", d.id(wizPostID)))
+	require.Nil(t, d.ActiveGame)
+	require.True(t, d.CreatingNewGame)
+	require.True(t, d.TeamMode)
+	m.HandleComponent(s, triviaComponent("3", d.id(wizTeamIndividualID)))
+	require.False(t, d.TeamMode)
+	d.GameName = "Replacement"
+	m.HandleComponent(s, triviaComponent("3", d.id(wizTeamLaunchID)))
+	require.NotNil(t, d.ActiveGame)
+	require.False(t, d.ActiveGame.TeamMode)
+}
+
+func TestTriviaLongRevealFallbackStillNotifiesHost(t *testing.T) {
+	m, _, _ := newTriviaInteractionTest(t)
+	round := &database.TriviaRound{CreatorID: "3", GameName: "Quiz", Question: strings.Repeat("é", 500)}
+	for idx := range 10 {
+		round.Options = append(round.Options, database.TriviaOption{
+			ID: int64(idx + 1), Position: idx + 1, Label: strings.Repeat("é", 100), IsCorrect: idx == 0,
+		})
+	}
+	messages := m.buildRevealAnnouncementMessages(&database.TriviaRoundResults{
+		Round: round, TotalVoters: 1, CorrectUserIDs: []string{"4"},
+		OptionVoteCounts: map[int64]int{1: 1}, OptionVoters: map[int64][]string{1: {"4"}},
+	})
+	require.GreaterOrEqual(t, len(messages), 2)
+	require.Contains(t, messages[0].Content, "<@3>")
+	require.Contains(t, messages[0].AllowedMentions.Users, "3")
+	var notified []string
+	for _, message := range messages {
+		require.LessOrEqual(t, utf8.RuneCountInString(message.Content), 2000)
+		notified = append(notified, message.AllowedMentions.Users...)
+	}
+	require.Contains(t, notified, "4")
 }

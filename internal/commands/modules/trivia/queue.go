@@ -22,13 +22,17 @@ func isDiscordUnknownMessage(err error) bool {
 		restErr.Response.StatusCode == http.StatusNotFound && restErr.Message != nil && restErr.Message.Code == 10008
 }
 
-func (m *Module) retireMissingTriviaMessage(pin database.TriviaPin) error {
+func (m *Module) retireMissingTriviaMessage(s *discordgo.Session, pin database.TriviaPin) error {
 	changed, err := m.db.RetireMissingTriviaMessage(pin, m.now())
 	if err != nil {
 		return fmt.Errorf("retire missing trivia message %s/%s: %w", pin.ChannelID, pin.MessageID, err)
 	}
 	if changed && m.config != nil && m.config.Logger != nil {
 		m.config.Logger.Warnf("Retired missing trivia message %s/%s; saved votes and scores retained", pin.ChannelID, pin.MessageID)
+	}
+	if changed && pin.RoundID != 0 {
+		m.refreshHostTracker(s, pin.RoundID, nil)
+		m.clearHostTracker(pin.RoundID)
 	}
 	return errTriviaMessageRetired
 }
@@ -109,7 +113,7 @@ func (m *Module) postNextQueuedRound(s *discordgo.Session, gameID int64) (*datab
 		time.AfterFunc(max(0, round.EndsAt.Sub(m.now())), func() {
 			if m.service != nil && m.service.Session != nil {
 				err := m.finalizeRound(m.service.Session, round.ID)
-				if !errors.Is(err, database.ErrTriviaRoundClosed) {
+				if !errors.Is(err, database.ErrTriviaRoundClosed) && !errors.Is(err, errTriviaMessageRetired) {
 					m.logError("Close timed trivia question", err)
 				}
 			}
@@ -174,7 +178,7 @@ func (m *Module) refreshOpenRoundMessage(s *discordgo.Session, round *database.T
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	})
 	if isDiscordUnknownMessage(err) {
-		return m.retireMissingTriviaMessage(database.TriviaPin{
+		return m.retireMissingTriviaMessage(s, database.TriviaPin{
 			RoundID: round.ID, ChannelID: round.ChannelID, MessageID: round.MessageID,
 		})
 	}
@@ -187,7 +191,7 @@ func (m *Module) checkOpenRoundMessage(s *discordgo.Session, round *database.Tri
 	}
 	_, err := s.ChannelMessage(round.ChannelID, round.MessageID)
 	if isDiscordUnknownMessage(err) {
-		return m.retireMissingTriviaMessage(database.TriviaPin{
+		return m.retireMissingTriviaMessage(s, database.TriviaPin{
 			RoundID: round.ID, ChannelID: round.ChannelID, MessageID: round.MessageID,
 		})
 	}
@@ -226,7 +230,7 @@ func (m *Module) syncTriviaPin(s *discordgo.Session, pin database.TriviaPin) err
 		err = s.ChannelMessageUnpin(pin.ChannelID, pin.MessageID)
 	}
 	if pin.Pin && isDiscordUnknownMessage(err) {
-		return m.retireMissingTriviaMessage(pin)
+		return m.retireMissingTriviaMessage(s, pin)
 	}
 	if err != nil && (pin.Pin || !isDiscordNotFound(err)) {
 		return fmt.Errorf("update trivia pin %s/%s (check the bot's Pin Messages permission): %w", pin.ChannelID, pin.MessageID, err)

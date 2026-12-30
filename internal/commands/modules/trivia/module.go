@@ -208,7 +208,7 @@ func (s *Service) sweepExpiredRounds() error {
 		return fmt.Errorf("list expired trivia rounds: %w", err)
 	}
 	for _, id := range ids {
-		if err := s.module.finalizeRound(s.Session, id); err != nil && !errors.Is(err, database.ErrTriviaRoundClosed) {
+		if err := s.module.finalizeRound(s.Session, id); err != nil && !errors.Is(err, database.ErrTriviaRoundClosed) && !errors.Is(err, errTriviaMessageRetired) {
 			failures = append(failures, err)
 			if s.module.config != nil && s.module.config.Logger != nil {
 				s.module.config.Logger.Errorf("Failed to finalize expired trivia round %d: %v", id, err)
@@ -239,7 +239,11 @@ func (s *Service) sweepExpiredRounds() error {
 			}
 		}
 	}
-	return errors.Join(append(failures, s.module.sweepQueuedRounds(s.Session), s.module.sweepTriviaPins(s.Session))...)
+	return errors.Join(append(failures,
+		s.module.sweepQueuedRounds(s.Session),
+		s.module.sweepTriviaPins(s.Session),
+		s.module.sweepOpenRoundMessages(s.Session),
+	)...)
 }
 
 // HandleComponent routes trivia:* button and select-menu interactions.

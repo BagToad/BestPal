@@ -213,6 +213,10 @@ func (db *DB) ListOpenTriviaRoundIDs(gameID int64) ([]int64, error) {
 	return db.triviaIDs(`SELECT id FROM trivia_rounds WHERE game_id = ? AND status = ? ORDER BY id`, gameID, TriviaRoundStatusOpen)
 }
 
+func (db *DB) ListPostedOpenTriviaRoundIDs() ([]int64, error) {
+	return db.triviaIDs(`SELECT id FROM trivia_rounds WHERE status = ? AND message_id <> '' ORDER BY id`, TriviaRoundStatusOpen)
+}
+
 func (db *DB) ListReadyTriviaGameIDs() ([]int64, error) {
 	return db.triviaIDs(`
 		SELECT g.id FROM trivia_games g
@@ -420,4 +424,28 @@ func (db *DB) CompleteTriviaPin(pin TriviaPin) error {
 	}
 	_, err := db.conn.Exec(`UPDATE trivia_rounds SET pin_pending = 0 WHERE id = ? AND message_id = ? AND status = ?`, pin.RoundID, pin.MessageID, pin.Status)
 	return err
+}
+
+// RetireMissingTriviaMessage forgets only the missing target. Votes and scores are retained.
+func (db *DB) RetireMissingTriviaMessage(pin TriviaPin, now time.Time) (bool, error) {
+	var result sql.Result
+	var err error
+	if pin.RoundID == 0 {
+		result, err = db.conn.Exec(`
+			UPDATE trivia_games SET lobby_message_id = '', pin_pending = 0
+			WHERE id = ? AND lobby_message_id = ?
+		`, pin.GameID, pin.MessageID)
+	} else {
+		result, err = db.conn.Exec(`
+			UPDATE trivia_rounds SET message_id = '', pin_pending = 0, notification_sent_chunks = -1,
+			    status = CASE WHEN status = ? THEN ? ELSE status END,
+			    closed_at = CASE WHEN status = ? THEN ? ELSE closed_at END
+			WHERE id = ? AND message_id = ?
+		`, TriviaRoundStatusOpen, TriviaRoundStatusCancelled, TriviaRoundStatusOpen, now.Unix(), pin.RoundID, pin.MessageID)
+	}
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count > 0, err
 }

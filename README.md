@@ -119,8 +119,11 @@ subscribes that player to an @mention on each later question post in that game.
 The mentions and question appear in the same message.
 Hosts can view points privately and choose **Post Leaderboard** to share them.
 Game lobbies and open questions are pinned automatically. The bot needs
-**Pin Messages** to pin and unpin them. Ending a question unpins it.
+**Pin Messages** to pin and unpin them, and **Read Message History** to check
+that open questions still exist. Ending a question unpins it.
 Ending a game closes its current question, cancels its queue and unpins its lobby.
+Deleted lobby messages stop being refreshed. Deleting an open question cancels
+that round without awarding points or deleting its saved votes, so the queue can continue.
 
 ## Lilly's Pad
 

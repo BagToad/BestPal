@@ -123,6 +123,11 @@ func (m *Module) refreshGameLobby(s *discordgo.Session, game *database.TriviaGam
 		Channel: game.ChannelID, ID: game.LobbyMessageID, Embeds: &embeds, Components: &components,
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	})
+	if isDiscordUnknownMessage(err) {
+		return m.retireMissingTriviaMessage(s, database.TriviaPin{
+			GameID: game.ID, ChannelID: game.ChannelID, MessageID: game.LobbyMessageID,
+		})
+	}
 	return err
 }
 

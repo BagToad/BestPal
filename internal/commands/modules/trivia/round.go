@@ -310,6 +310,8 @@ func renderHostTrackerEmbed(res *database.TriviaRoundResults) *discordgo.Message
 	hdr.WriteString(fmt.Sprintf("**Question:** %s\n", round.Question))
 	if round.Status == database.TriviaRoundStatusOpen {
 		hdr.WriteString(fmt.Sprintf("**Status:** Open • **Total Voters:** %d\n\n", res.TotalVoters))
+	} else if round.Status == database.TriviaRoundStatusCancelled {
+		hdr.WriteString(fmt.Sprintf("**Status:** Cancelled • **Total Voters:** %d\n\n", res.TotalVoters))
 	} else {
 		hdr.WriteString(fmt.Sprintf("**Status:** Closed • **Final Voters:** %d • **Correct:** %d\n\n", res.TotalVoters, len(res.CorrectUserIDs)))
 	}
@@ -349,7 +351,10 @@ func renderHostTrackerEmbed(res *database.TriviaRoundResults) *discordgo.Message
 	title := "👁️ Host Live Votes"
 	footer := "Only visible to you • Auto-updates as people vote (click Refresh if inactive >15m)"
 	color := utils.Colors.Info()
-	if round.Status != database.TriviaRoundStatusOpen {
+	if round.Status == database.TriviaRoundStatusCancelled {
+		title = "Trivia Question Cancelled"
+		footer = "Question cancelled. Saved votes were not scored."
+	} else if round.Status != database.TriviaRoundStatusOpen {
 		title = "🏁 Host Vote Summary (Ended)"
 		footer = "Round closed"
 		color = utils.Colors.Ok()
@@ -426,6 +431,7 @@ func (m *Module) refreshHostTracker(s *discordgo.Session, roundID int64, finalRe
 		var err error
 		res, err = m.db.GetTriviaRoundResults(roundID)
 		if err != nil {
+			m.logError("Load trivia host vote tracker", err)
 			return
 		}
 	}
@@ -433,10 +439,12 @@ func (m *Module) refreshHostTracker(s *discordgo.Session, roundID int64, finalRe
 	embeds := []*discordgo.MessageEmbed{renderHostTrackerEmbed(res)}
 	comps := renderHostTrackerComponents(res.Round)
 	content := "👁️ Live votes (only visible to you):"
-	if res.Round.Status != database.TriviaRoundStatusOpen {
+	if res.Round.Status == database.TriviaRoundStatusCancelled {
+		content = "Trivia question cancelled. Saved votes were not scored."
+	} else if res.Round.Status != database.TriviaRoundStatusOpen {
 		content = "🏁 Trivia round ended — final breakdown:"
 	}
-	_, _ = s.InteractionResponseEdit(&discordgo.Interaction{
+	_, err := s.InteractionResponseEdit(&discordgo.Interaction{
 		AppID: tr.AppID,
 		Token: tr.Token,
 	}, &discordgo.WebhookEdit{
@@ -444,6 +452,7 @@ func (m *Module) refreshHostTracker(s *discordgo.Session, roundID int64, finalRe
 		Embeds:     &embeds,
 		Components: &comps,
 	})
+	m.logError("Refresh trivia host vote tracker", err)
 }
 
 func (m *Module) handleHostViewButton(s *discordgo.Session, i *discordgo.InteractionCreate, updateInPlace bool) {
@@ -562,7 +571,7 @@ func (m *Module) recordAndAckVote(s *discordgo.Session, i *discordgo.Interaction
 	if round.EndsAt != nil && !m.now().Before(*round.EndsAt) {
 		m.respondEphemeral(s, i, "⌛ Time's up! This trivia round has ended.")
 		err := m.finalizeRound(s, round.ID)
-		if !errors.Is(err, database.ErrTriviaRoundClosed) {
+		if !errors.Is(err, database.ErrTriviaRoundClosed) && !errors.Is(err, errTriviaMessageRetired) {
 			m.logError("Finalize expired trivia vote", err)
 		}
 		return
@@ -626,7 +635,9 @@ func (m *Module) recordAndAckVote(s *discordgo.Session, i *discordgo.Interaction
 
 	latest, err := m.db.GetTriviaRound(roundID)
 	if err == nil && latest.Status == database.TriviaRoundStatusOpen && latest.MessageID != "" {
-		m.logError("Refresh trivia question votes", m.refreshOpenRoundMessage(s, latest))
+		if err := m.refreshOpenRoundMessage(s, latest); !errors.Is(err, errTriviaMessageRetired) {
+			m.logError("Refresh trivia question votes", err)
+		}
 		m.refreshHostTracker(s, roundID, nil)
 	}
 }
@@ -663,7 +674,9 @@ func (m *Module) handleEndRoundButton(s *discordgo.Session, i *discordgo.Interac
 
 	if err := m.finalizeRound(s, roundID); err != nil {
 		msg := "❌ Failed to close trivia round."
-		if errors.Is(err, database.ErrTriviaRoundClosed) {
+		if errors.Is(err, errTriviaMessageRetired) {
+			msg = "This question was cancelled because its message was deleted. Saved votes were not scored."
+		} else if errors.Is(err, database.ErrTriviaRoundClosed) {
 			msg = "This trivia round was already closed."
 		} else if latest, lookupErr := m.db.GetTriviaRound(roundID); lookupErr == nil && latest.Status == database.TriviaRoundStatusClosed {
 			msg = "The question closed. Some Discord updates are pending and will be retried."
@@ -674,6 +687,21 @@ func (m *Module) handleEndRoundButton(s *discordgo.Session, i *discordgo.Interac
 
 	okMsg := "🏁 Trivia round closed and results posted!"
 	_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &okMsg})
+}
+
+// The caller holds the round mutex.
+func (m *Module) closeRoundForScoring(s *discordgo.Session, roundID int64) (*database.TriviaRoundResults, error) {
+	round, err := m.db.GetTriviaRound(roundID)
+	if err != nil {
+		return nil, err
+	}
+	if round.Status != database.TriviaRoundStatusOpen {
+		return nil, database.ErrTriviaRoundClosed
+	}
+	if err := m.checkOpenRoundMessage(s, round); err != nil {
+		return nil, err
+	}
+	return m.db.CloseTriviaRound(roundID, m.now())
 }
 
 // finalizeRound atomically closes a round, updates the round message with the reveal
@@ -692,7 +720,7 @@ func (m *Module) finalizeRound(s *discordgo.Session, roundID int64) error {
 	rmu.Lock()
 	defer rmu.Unlock()
 
-	res, err := m.db.CloseTriviaRound(roundID, m.now())
+	res, err := m.closeRoundForScoring(s, roundID)
 	if err != nil {
 		return err
 	}
@@ -1278,8 +1306,11 @@ func (m *Module) endTeamGameAndAnnounce(s *discordgo.Session, game *database.Tri
 	for _, id := range ids {
 		rmu := m.roundMutex(id)
 		rmu.Lock()
-		result, err := m.db.CloseTriviaRound(id, m.now())
+		result, err := m.closeRoundForScoring(s, id)
 		rmu.Unlock()
+		if errors.Is(err, errTriviaMessageRetired) || errors.Is(err, database.ErrTriviaRoundClosed) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

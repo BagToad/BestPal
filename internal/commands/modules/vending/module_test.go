@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -776,6 +777,123 @@ func TestProposalUsesAllGeneralThingsAndRotatesASellout(t *testing.T) {
 	require.Equal(t, 5, p.Items[3].Stock)
 }
 
+// The runtime hides a tool result over 20 KB from Lilly. A busy server used to
+// push the queued modifier past that, so she could only guess its name.
+func TestBusyServerReportReachesLillyInFull(t *testing.T) {
+	const runtimeLimit = 20 << 10
+	m := testMachine(t)
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	st.NextModifier = &database.VendingModifier{Name: "Flypaper", Prompt: strings.Repeat("🪰", maxModifierPrompt)}
+	r := stockReport(st, nil)
+	for i := range 300 {
+		name := fmt.Sprintf("%s %d", strings.Repeat("🦗", 90), i)
+		r.Names = append(r.Names, name)
+		r.Circulation[name] = &circulation{Copies: int64(i)}
+		r.RecentChat = append(r.RecentChat, fmt.Sprintf("%s %d", strings.Repeat("<3", 85), i))
+	}
+	for i := range maxSuggestions {
+		r.RequestedItems = append(r.RequestedItems, fmt.Sprintf("%s %d", strings.Repeat("🧦", 90), i))
+	}
+	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
+		seen := report{Circulation: make(map[string]*circulation)}
+		read := func(page int) report {
+			t.Helper()
+			res, err := tools[0].Handler(copilot.ToolInvocation{Arguments: map[string]any{"page": page}})
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(res.TextResultForLLM), runtimeLimit)
+			var part report
+			require.NoError(t, json.Unmarshal([]byte(res.TextResultForLLM), &part))
+			seen.Names = append(seen.Names, part.Names...)
+			seen.RecentChat = append(seen.RecentChat, part.RecentChat...)
+			seen.RequestedItems = append(seen.RequestedItems, part.RequestedItems...)
+			maps.Copy(seen.Circulation, part.Circulation)
+			return part
+		}
+		first := read(1)
+		require.Equal(t, "Flypaper", first.RequiredModifier)
+		require.Equal(t, []database.VendingModifier{*st.NextModifier}, first.Modifiers)
+		rows := orderRows(first)
+		rows[0]["weekly"] = map[string]any{"name": "sticky roll", "price": 1, "stock": 4}
+		send := func() copilot.ToolResult {
+			t.Helper()
+			res, err := tools[1].Handler(copilot.ToolInvocation{Arguments: map[string]any{"modifier": first.RequiredModifier, "shelves": rows}})
+			require.NoError(t, err)
+			return res
+		}
+		require.Contains(t, send().TextResultForLLM, "Read stock_report pages [2 3")
+		for page := 2; page <= first.Pages; page++ {
+			later := read(page)
+			require.Zero(t, later.Shelves, "only page 1 has the shelves")
+			require.Zero(t, later.Allowance)
+		}
+		require.Equal(t, r.Names, seen.Names)
+		require.Equal(t, r.Circulation, seen.Circulation)
+		require.Equal(t, r.RequestedItems, seen.RequestedItems)
+		require.Len(t, seen.RecentChat, len(r.RecentChat))
+		require.Equal(t, "300: "+r.RecentChat[299], seen.RecentChat[299])
+		require.Equal(t, "success", send().ResultType)
+		return "Draft ready.", nil
+	}
+	p, err := m.requestOrder(t.Context(), st, r, r.pages(1<<20), instructions)
+	require.NoError(t, err)
+	require.Equal(t, "Flypaper", p.Modifier.Name)
+}
+
+// Once the report outgrows the model, the runtime forgets page 1 first. That
+// loses the queued modifier again, or has Lilly rereading pages until time's up.
+func TestReportNeverOutgrowsTheModel(t *testing.T) {
+	const limit = 64_000
+	m := testMachine(t)
+	m.promptLimit = func(context.Context) int { return limit }
+	for i := range 2000 {
+		_, err := m.db.GiveScoreItem("1", "buyer", fmt.Sprintf("button %d", i), 1)
+		require.NoError(t, err)
+	}
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	st.NextModifier = &database.VendingModifier{Name: "Flypaper", Prompt: "Some items are sticky this week."}
+	var selections [][]string
+	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
+		var names []string
+		var first report
+		size := 0
+		for page, last := 1, 1; page <= last; page++ {
+			res, err := tools[0].Handler(copilot.ToolInvocation{Arguments: map[string]any{"page": page}})
+			require.NoError(t, err)
+			size += len(res.TextResultForLLM)
+			var part report
+			require.NoError(t, json.Unmarshal([]byte(res.TextResultForLLM), &part))
+			if page == 1 {
+				first, last = part, part.Pages
+			}
+			names = append(names, part.Names...)
+		}
+		require.Less(t, size, limit)
+		require.Greater(t, len(names), 500, "use the room there is")
+		selections = append(selections, names)
+		require.Equal(t, "Flypaper", first.RequiredModifier)
+
+		// A thing left out of this selection still exists, so it needs no evidence.
+		hidden := 0
+		for slices.Contains(names, fmt.Sprintf("button %d", hidden)) {
+			hidden++
+		}
+		rows := orderRows(first)
+		rows[1]["name"] = fmt.Sprintf("button %d", hidden)
+		rows[0]["weekly"] = map[string]any{"name": "sticky roll", "price": 1, "stock": 4}
+		res, err := tools[1].Handler(copilot.ToolInvocation{Arguments: map[string]any{"modifier": "Flypaper", "shelves": rows}})
+		require.NoError(t, err)
+		require.Equal(t, "success", res.ResultType, res.TextResultForLLM)
+		return "Draft ready.", nil
+	}
+	for range 2 {
+		_, err = m.buildProposal(t.Context(), "1", st)
+		require.NoError(t, err)
+	}
+	require.NotEqual(t, selections[0], selections[1], "every thing should get a turn")
+}
+
 func TestRestockHistoryTools(t *testing.T) {
 	m := testMachine(t)
 	st, err := m.db.Vending("1")
@@ -1027,8 +1145,28 @@ func TestChatRedactionDropsLinksAndMentions(t *testing.T) {
 		{Author: user, Content: "<@123> come play"},
 		{Author: user, Content: "https://example.org"},
 		{Author: user, Content: "call 555 111 1111"},
-	})
+	}, 1<<20)
 	require.Equal(t, []string{"hello [member]", ":crickets: :cricket:"}, got)
+}
+
+func TestChatThatDoesNotFitKeepsTheNewestFromEachChannel(t *testing.T) {
+	var messages []*discordgo.Message
+	for _, chat := range []struct {
+		channel string
+		lines   int
+	}{{"busy", 100}, {"quiet", 3}} {
+		for i := range chat.lines {
+			messages = append(messages, &discordgo.Message{ChannelID: chat.channel, Author: &discordgo.User{}, Content: fmt.Sprintf("%s %03d", chat.channel, i)})
+		}
+	}
+	all, used := redact(messages, 1<<20)
+	require.Len(t, all, 103)
+	require.Equal(t, map[string]int{"busy": 100, "quiet": 3}, used)
+	got, used := redact(messages, 200)
+	require.Equal(t, 3, used["quiet"], "a busy channel shouldn't crowd out a quiet one")
+	require.Less(t, used["busy"], 10)
+	require.Len(t, got, used["busy"]+3, "the review card reports what Lilly actually read")
+	require.Equal(t, all[:used["busy"]], got[:used["busy"]], "newest first")
 }
 
 func TestChatRedactionMatchesWholeNames(t *testing.T) {
@@ -1036,7 +1174,7 @@ func TestChatRedactionMatchesWholeNames(t *testing.T) {
 	got, _ := redact([]*discordgo.Message{
 		{Author: user, Content: "Al, several small animals. AL Al Green!"},
 		{Author: user, Member: &discordgo.Member{Nick: "Été"}, Content: "été? Été, été2026, al_foo, élèveal."},
-	})
+	}, 1<<20)
 	require.Equal(t, []string{
 		"[member], several small animals. [member] [member]!",
 		"[member]? [member], été2026, al_foo, élèveal.",

@@ -43,12 +43,15 @@ type Module struct {
 	mu        sync.Mutex
 	confirms  map[string]confirmation
 	build     *proposalBuild
+
+	// How many tokens the model accepts, or 0 if unknown.
+	promptLimit func(context.Context) int
 }
 
 func New(deps *types.Dependencies, agent *agentengine.Agent) *Module {
 	m := &Module{cfg: deps.Config, db: deps.DB, session: deps.Session, now: time.Now, confirms: make(map[string]confirmation)}
 	if agent != nil {
-		m.ask = agent.RequestDraft
+		m.ask, m.promptLimit = agent.RequestDraft, agent.PromptLimit
 	}
 	return m
 }

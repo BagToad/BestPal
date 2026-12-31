@@ -67,35 +67,63 @@ type report struct {
 	RequestedItems    []string                         `json:"requested_items,omitzero"`
 }
 
+// Sets aside space for everything except chat and general things, then returns
+// what's left for those two. A queued modifier always stays. If the others
+// don't all fit, Lilly only gets the first ones.
+func (r *report) reserve(room int) int {
+	base := *r
+	base.Modifiers, base.RequestedItems, base.Names, base.Circulation = nil, nil, nil, nil
+	room -= jsonSize(base)
+	if r.RequiredModifier != "" {
+		room -= jsonSize(r.Modifiers)
+	} else {
+		r.Modifiers, room = fitting(r.Modifiers, room)
+	}
+	r.RequestedItems, room = fitting(r.RequestedItems, room)
+	return room
+}
+
+func fitting[T any](rows []T, room int) ([]T, int) {
+	for j, row := range rows {
+		n := jsonSize(row)
+		if n > room {
+			return rows[:j], room
+		}
+		room -= n
+	}
+	return rows, room
+}
+
 // Page 1 always has the shelves, limits and any queued modifier. Each list
-// continues on as many later pages as it needs. If there are more general
-// things than fit in room bytes, a random selection gives each a chance. Chat
-// lines are numbered here so that evidence means the same line on every page.
+// continues on as many later pages as it needs. Room is what reserve returned.
+// General things get whatever chat doesn't use. If they don't all fit, a random
+// selection gives each a chance. Chat lines are numbered here so that evidence
+// means the same line on every page.
 func (r report) pages(room int) []report {
 	all := r
 	r.Modifiers, r.RequestedItems = []database.VendingModifier{}, []string{}
 	r.Names, r.Circulation, r.RecentChat = []string{}, make(map[string]*circulation), []string{}
 	pages, size := []report{r}, jsonSize(r)
-	room -= size
-	fit := func(n int) *report {
+	pageFor := func(n int) *report {
 		if size+n > maxReportPage {
 			pages, size = append(pages, report{Circulation: make(map[string]*circulation)}), 0
 		}
 		size += n
-		room -= n
 		return &pages[len(pages)-1]
 	}
 	for _, mod := range all.Modifiers {
-		p := fit(jsonSize(mod))
+		p := pageFor(jsonSize(mod))
 		p.Modifiers = append(p.Modifiers, mod)
 	}
 	for _, name := range all.RequestedItems {
-		p := fit(jsonSize(name))
+		p := pageFor(jsonSize(name))
 		p.RequestedItems = append(p.RequestedItems, name)
 	}
 	for j, line := range all.RecentChat {
 		line = fmt.Sprintf("%d: %s", j+1, line)
-		p := fit(jsonSize(line))
+		n := jsonSize(line)
+		room -= n
+		p := pageFor(n)
 		p.RecentChat = append(p.RecentChat, line)
 	}
 	thingSize := func(name string) int { return jsonSize(name, name, all.Circulation[name]) }
@@ -113,7 +141,8 @@ func (r report) pages(room int) []report {
 		if n > room {
 			break
 		}
-		p := fit(n)
+		room -= n
+		p := pageFor(n)
 		p.Names = append(p.Names, name)
 		if counts := all.Circulation[name]; counts != nil {
 			p.Circulation[name] = counts
@@ -503,7 +532,7 @@ func (m *Module) buildProposal(ctx context.Context, guild string, st database.Ve
 		return nil, err
 	}
 	r := stockReport(st, things)
-	room := m.reportRoom(first)
+	room := r.reserve(m.reportRoom(first))
 	samples, counts, err := m.chatSamples(first, guild, st.Settings, room/2)
 	if err != nil {
 		return nil, err

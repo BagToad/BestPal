@@ -840,6 +840,27 @@ func TestBusyServerReportReachesLillyInFull(t *testing.T) {
 	require.Equal(t, "Flypaper", p.Modifier.Name)
 }
 
+// Returns page 1 with the lists from every later page added, and the total size.
+func readReport(t *testing.T, stock copilot.Tool) (report, int) {
+	t.Helper()
+	var all report
+	size := 0
+	for page, last := 1, 1; page <= last; page++ {
+		res, err := stock.Handler(copilot.ToolInvocation{Arguments: map[string]any{"page": page}})
+		require.NoError(t, err)
+		size += len(res.TextResultForLLM)
+		var part report
+		require.NoError(t, json.Unmarshal([]byte(res.TextResultForLLM), &part))
+		if page == 1 {
+			all, last = part, part.Pages
+			continue
+		}
+		all.Names = append(all.Names, part.Names...)
+		all.RequestedItems = append(all.RequestedItems, part.RequestedItems...)
+	}
+	return all, size
+}
+
 // Once the report outgrows the model, the runtime forgets page 1 first. That
 // loses the queued modifier again, or has Lilly rereading pages until time's up.
 func TestReportNeverOutgrowsTheModel(t *testing.T) {
@@ -855,31 +876,18 @@ func TestReportNeverOutgrowsTheModel(t *testing.T) {
 	st.NextModifier = &database.VendingModifier{Name: "Flypaper", Prompt: "Some items are sticky this week."}
 	var selections [][]string
 	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
-		var names []string
-		var first report
-		size := 0
-		for page, last := 1, 1; page <= last; page++ {
-			res, err := tools[0].Handler(copilot.ToolInvocation{Arguments: map[string]any{"page": page}})
-			require.NoError(t, err)
-			size += len(res.TextResultForLLM)
-			var part report
-			require.NoError(t, json.Unmarshal([]byte(res.TextResultForLLM), &part))
-			if page == 1 {
-				first, last = part, part.Pages
-			}
-			names = append(names, part.Names...)
-		}
+		r, size := readReport(t, tools[0])
 		require.Less(t, size, limit)
-		require.Greater(t, len(names), 500, "use the room there is")
-		selections = append(selections, names)
-		require.Equal(t, "Flypaper", first.RequiredModifier)
+		require.Greater(t, len(r.Names), 500, "use the room there is")
+		selections = append(selections, r.Names)
+		require.Equal(t, "Flypaper", r.RequiredModifier)
 
 		// A thing left out of this selection still exists, so it needs no evidence.
 		hidden := 0
-		for slices.Contains(names, fmt.Sprintf("button %d", hidden)) {
+		for slices.Contains(r.Names, fmt.Sprintf("button %d", hidden)) {
 			hidden++
 		}
-		rows := orderRows(first)
+		rows := orderRows(r)
 		rows[1]["name"] = fmt.Sprintf("button %d", hidden)
 		rows[0]["weekly"] = map[string]any{"name": "sticky roll", "price": 1, "stock": 4}
 		res, err := tools[1].Handler(copilot.ToolInvocation{Arguments: map[string]any{"modifier": "Flypaper", "shelves": rows}})
@@ -892,6 +900,38 @@ func TestReportNeverOutgrowsTheModel(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NotEqual(t, selections[0], selections[1], "every thing should get a turn")
+}
+
+// Approval clears the requests Lilly considered. Any she had no room to read
+// need to be there next time.
+func TestRequestsThatDoNotFitWaitForAnotherRestock(t *testing.T) {
+	const limit = 32_000
+	m := testMachine(t)
+	m.promptLimit = func(context.Context) int { return limit }
+	st, err := m.db.Vending("1")
+	require.NoError(t, err)
+	st.WeeksSinceModifier, st.Modifiers = 100, nil
+	for i := range 10 {
+		st.Modifiers = append(st.Modifiers, database.VendingModifier{Name: fmt.Sprintf("modifier %d", i), Prompt: strings.Repeat("🪰", maxModifierPrompt)})
+	}
+	for i := range maxSuggestions {
+		st.Suggestions = append(st.Suggestions, fmt.Sprintf("%s %d", strings.Repeat("🧦", 90), i))
+	}
+	requests := slices.Clone(st.Suggestions)
+	var read []string
+	m.ask = func(_ context.Context, _ string, tools []copilot.Tool) (string, error) {
+		r, size := readReport(t, tools[0])
+		require.Less(t, size, limit)
+		require.Equal(t, st.Modifiers, r.Modifiers)
+		read = r.RequestedItems
+		return submitCurrentOrder(tools)
+	}
+	st.Proposal, err = m.buildProposal(t.Context(), "1", st)
+	require.NoError(t, err)
+	require.NotEmpty(t, read)
+	require.Less(t, len(read), len(requests))
+	require.NoError(t, approve(&st, "9", m.now(), true))
+	require.Equal(t, requests[len(read):], st.Suggestions)
 }
 
 func TestRestockHistoryTools(t *testing.T) {

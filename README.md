@@ -184,9 +184,11 @@ Each offer shows its cost, stock and reason. Price and stock changes
 compare the proposed order with the previous regular order, not the
 number of units left. A temporary variant doesn't count as a rotation.
 
-For each new proposal Lilly reads up to 500 messages per selected ideas
-channel from the past seven days. The review shows how many passed the
-filters per channel and flags channels she couldn't read.
+For each new proposal Lilly reads every general thing and up to 500
+messages per selected ideas channel from the past seven days. If that's
+more than her model can hold, she reads the newest messages from each
+channel and a random selection of things. The review shows how many
+messages she read per channel and flags channels she couldn't read.
 
 Under **Settings > Restock rules**, admins can set the proposal timeout
 from 1 to 7 minutes per attempt. The default is 5 minutes. Changing only

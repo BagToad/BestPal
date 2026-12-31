@@ -279,6 +279,29 @@ func (a *Agent) RequestDraft(ctx context.Context, instructions string, tools []c
 	return "", fmt.Errorf("unexpected draft event %T", event.Data)
 }
 
+// PromptLimit reports how many tokens the configured model accepts, or 0 if
+// the runtime doesn't say. Past that, a session forgets its oldest messages.
+func (a *Agent) PromptLimit(ctx context.Context) int {
+	a.clientMu.Lock()
+	client := a.client
+	a.clientMu.Unlock()
+	if client == nil {
+		return 0
+	}
+	models, err := client.ListModels(ctx)
+	if err != nil {
+		a.cfg.Logger.Warnf("agent: list models: %v", err)
+		return 0
+	}
+	model := a.cfg.GetCopilotAgentModel()
+	for _, m := range models {
+		if m.ID == model && m.Capabilities.Limits.MaxPromptTokens != nil {
+			return *m.Capabilities.Limits.MaxPromptTokens
+		}
+	}
+	return 0
+}
+
 // stripMention removes <@id> and <@!id> tokens for botID and trims
 // whitespace. Mentions of other users are left intact.
 func stripMention(content, botID string) string {

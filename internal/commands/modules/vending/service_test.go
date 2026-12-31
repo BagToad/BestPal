@@ -830,8 +830,8 @@ func TestEachDraftReadsIdeasOnceAndReportsOnlyFilteredCounts(t *testing.T) {
 			var r report
 			require.NoError(t, json.Unmarshal([]byte(result.TextResultForLLM), &r))
 			require.Len(t, r.RecentChat, 501)
-			require.Equal(t, "🦗", r.RecentChat[499])
-			require.Equal(t, "Hello [member]", r.RecentChat[500])
+			require.Equal(t, "500: 🦗", r.RecentChat[499])
+			require.Equal(t, "501: Hello [member]", r.RecentChat[500])
 		}
 		var rows []map[string]any
 		for j, item := range st.Items {

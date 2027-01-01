@@ -16,7 +16,7 @@ require (
 	github.com/steelseries/unifont v1.0.0
 	github.com/stretchr/testify v1.10.0
 	golang.org/x/image v0.42.0
-	golang.org/x/text v0.38.0
+	golang.org/x/text v0.39.0
 )
 
 require (
